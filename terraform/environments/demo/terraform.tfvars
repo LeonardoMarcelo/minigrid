@@ -7,26 +7,27 @@
 
 regiao = "us-east-1"
 
-# Um /32 por integrante do grupo. Descubra o seu com:
-#   curl -s ifconfig.me
+# Fica VAZIA aqui, e é de propósito: esta lista é o que o security group
+# libera, e cada entrada é o IP de casa de alguém — dado pessoal, em um
+# repositório público, apontando para um Consul e um RabbitMQ sem senha.
 #
-# NÃO use 0.0.0.0/0: há validação no módulo que recusa, porque as interfaces
-# do Consul e do RabbitMQ não têm autenticação neste projeto.
-ips_permitidos = [
-  # "SEU.IP.AQUI/32",
-]
+# O seu IP vai em `local.auto.tfvars`, que o .gitignore cobre e o Terraform
+# carrega sozinho (qualquer `*.auto.tfvars` sobrepõe o que está aqui):
+#
+#   echo "ips_permitidos = [\"$(curl -s ifconfig.me)/32\"]" > local.auto.tfvars
+#
+# NÃO use 0.0.0.0/0: há validação no módulo que recusa.
+ips_permitidos = []
 
-# Para onde os alertas de orçamento vão. NÃO versionado com valor real: este
-# repositório é público, e endereço de e-mail em repositório público vira alvo
-# de varredura automatizada.
+# Para onde os alertas de orçamento vão. Sem valor aqui pelo mesmo motivo:
+# endereço de e-mail em repositório público vira alvo de varredura.
 #
-# Informe o seu de um destes jeitos:
-#   terraform apply -var="email_alerta=voce@exemplo.com"
-#   export TF_VAR_email_alerta="voce@exemplo.com"
-#   ou descomente a linha abaixo em uma cópia local (o .gitignore não a cobre,
-#   então prefira as duas opções acima)
+# Local, junto do IP, no mesmo local.auto.tfvars:
+#   email_alerta = "voce@exemplo.com"
 #
-# email_alerta = "voce@exemplo.com"
+# No CI, pelo segredo EMAIL_ALERTA do GitHub (ver "Passo a passo" no README).
+# A variável é declarada `sensitive`, então o plano que o workflow comenta no
+# PR mostra "(sensitive value)" em vez do endereço.
 
 teto_dolares = "50"
 

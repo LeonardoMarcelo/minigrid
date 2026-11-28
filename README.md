@@ -81,10 +81,26 @@ certa, `gh` autenticado, e avisa se já há instância ligada.
 ./scripts/criar-backend.sh      # bucket S3 do state, cifrado e versionado
 ./scripts/configurar-oidc.sh    # confiança GitHub ↔ AWS, sem chave estática
 
-gh secret set AWS_BUCKET_NAME --body "minigrid-tfstate-545620235885"
+# Os quatro segredos. A conta é lida da credencial ativa, não escrita à mão:
+# ID de conta não é credencial, mas em repositório público é ponto de partida
+# para enumerar roles, então ele não aparece em arquivo nenhum daqui.
+CONTA="$(aws sts get-caller-identity --query Account --output text)"
+
+gh secret set AWS_BUCKET_NAME --body "minigrid-tfstate-${CONTA}"
 gh secret set AWS_BUCKET_FILE --body "minigrid/demo/terraform.tfstate"
-gh secret set AWS_ROLE_ARN    --body "arn:aws:iam::545620235885:role/minigrid-github-actions"
+gh secret set AWS_ROLE_ARN    --body "arn:aws:iam::${CONTA}:role/minigrid-github-actions"
+gh secret set EMAIL_ALERTA    --body "voce@exemplo.com"   # trocar pelo seu
 ```
+
+O `EMAIL_ALERTA` é para onde os alertas de orçamento vão. Vai em *secret* e
+não em `terraform.tfvars` por dois motivos: o repositório é público, e o
+workflow `Infraestrutura` comenta o plano inteiro no pull request — a variável
+é declarada `sensitive`, então o comentário mostra `(sensitive value)`.
+
+> **Sem os segredos, nada falha vermelho.** Os workflows que tocam a AWS
+> passam por uma porteira (`conta-configurada.yml`) que os **pula com um
+> aviso** enquanto o `AWS_ROLE_ARN` não existir. Assim que ele existir, voltam
+> a rodar sozinhos — não há nada para reverter depois.
 
 Depois disto **nenhuma chave de acesso estática existe neste projeto**. O
 GitHub emite um token de curta duração e a AWS o troca por credencial
@@ -93,14 +109,30 @@ público.
 
 ### 3. Infraestrutura
 
-Edite `terraform/environments/demo/terraform.tfvars` e ponha o seu IP:
+Os dois valores que são seus — o IP e o e-mail — vão num arquivo **local**,
+que o `.gitignore` cobre:
 
-```hcl
-ips_permitidos = ["SEU.IP.AQUI/32"]   # curl -s ifconfig.me
+```bash
+cd terraform/environments/demo
+cat > local.auto.tfvars <<FIM
+ips_permitidos = ["$(curl -s ifconfig.me)/32"]
+email_alerta   = "voce@exemplo.com"
+FIM
 ```
 
-> Não use `0.0.0.0/0`. Há validação no Terraform que recusa, porque as
-> interfaces do Consul e do RabbitMQ não têm autenticação neste projeto.
+O Terraform carrega qualquer `*.auto.tfvars` sozinho, e esses valores
+sobrepõem os de `terraform.tfvars`. O arquivo versionado fica sem os dois
+**de propósito**: cada IP é o endereço de casa de alguém, este repositório é
+público, e o security group abre Consul e RabbitMQ — que não têm autenticação
+— justamente para esses endereços. Publicar a lista diria a um estranho
+exatamente quais IPs alcançam um Consul sem senha.
+
+As duas variáveis são obrigatórias: sem o `email_alerta` o alarme de orçamento
+não teria para onde avisar, e num crédito de US$ 50 é ele que avisa antes da
+fatura. Se faltar, o `apply` para e diz qual falta.
+
+> Não use `0.0.0.0/0`. Há validação no Terraform que recusa, pelo mesmo
+> motivo.
 
 ```bash
 cd terraform/environments/demo
@@ -222,8 +254,10 @@ Comparar os ambientes de virtualização:
 Cada integrante precisa de:
 
 1. **Acesso ao repositório** — é público, basta clonar.
-2. **Credencial da AWS** na conta `545620235885`. Peça ao operador um usuário
-   IAM próprio; não compartilhem chave.
+2. **Credencial da AWS** na conta do grupo — o operador informa qual, por
+   canal privado; o ID não está neste repositório porque ele é público. Peça
+   um usuário IAM próprio; não compartilhem chave. Os scripts fixam a conta
+   em `.conta-aws` no primeiro uso e recusam qualquer outra depois disso.
 3. **O seu IP em `ips_permitidos`** no `terraform.tfvars`, para alcançar as
    interfaces de inspeção. Descubra com `curl -s ifconfig.me`.
 

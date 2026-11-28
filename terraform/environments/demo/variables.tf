@@ -11,6 +11,13 @@ variable "ips_permitidos" {
 variable "email_alerta" {
   description = "Para onde os alertas de orçamento vão"
   type        = string
+  # `sensitive` porque o workflow Infraestrutura comenta o plano inteiro no
+  # pull request, e este repositório é público: sem isto, o endereço apareceria
+  # em `subscriber_email_addresses` dentro do comentário. Com isto, o plano
+  # mostra "(sensitive value)". O mascaramento de segredo do GitHub não
+  # cobriria esse caso — ele filtra o log do job, e o comentário é escrito pela
+  # API a partir de um arquivo em disco.
+  sensitive = true
 }
 
 variable "teto_dolares" {

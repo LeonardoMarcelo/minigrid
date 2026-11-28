@@ -3,7 +3,7 @@
 **Data:** 2026-11-28
 **Diretório raiz:** `infra_sd/` (raiz do repositório)
 **Repositório:** `github.com/LeonardoMarcelo/minigrid` — público
-**Conta AWS:** 545620235885, região `us-east-1`
+**Conta AWS:** <ID da conta — fora do repositório, ver .conta-aws>, região `us-east-1`
 **Trabalho:** em grupo; os integrantes vão rodar o sistema
 **Prazo:** 1 a 2 semanas
 **Status:** aguardando aprovação
@@ -105,7 +105,7 @@ O que tornaria o projeto um fracasso mesmo funcionando:
 
 | Item | Valor |
 |---|---|
-| Conta AWS | 545620235885, identidade `user/admin_live`, credencial local funcionando |
+| Conta AWS | <ID da conta — fora do repositório, ver .conta-aws>, identidade `user/admin_live`, credencial local funcionando |
 | Região | `us-east-1` (mais barata, tem Graviton, e é a já usada no `infra_devops`) |
 | GitHub | usuário `LeonardoMarcelo`, token com escopos `repo` e `workflow` |
 | Terraform local | 1.17.2 — a mesma versão que o CI vai fixar |

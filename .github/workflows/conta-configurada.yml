@@ -1,0 +1,50 @@
+name: A conta AWS já foi configurada?
+
+# Porteira comum aos workflows que tocam a AWS.
+#
+# O problema que ela resolve: enquanto o bootstrap da conta não acontece, o
+# segredo AWS_ROLE_ARN não existe, e o `configure-aws-credentials` morre com
+# "Credentials could not be loaded from any providers" — mensagem que parece
+# defeito do projeto e não é. Pior: `Imagens` dispara a cada push e `Desligar`
+# roda por cron todo dia, então o repositório ficaria permanentemente vermelho
+# e o grupo receberia e-mail de falha diário por uma configuração pendente.
+#
+# Com a porteira, o workflow PULA com um aviso que diz o que fazer, e a
+# execução fecha verde. Quando o segredo passa a existir, tudo volta a rodar
+# sozinho: nada para lembrar de reverter depois.
+#
+# Isto é um workflow reutilizável (`workflow_call`) e não um bloco copiado em
+# quatro arquivos porque o GitHub não aceita o contexto `secrets` dentro de um
+# `if:` de job — a checagem precisa morar num passo, e um passo precisa de um
+# job. Um só, chamado por todos.
+
+on:
+  workflow_call:
+    outputs:
+      configurada:
+        description: "'true' quando o repositório tem o segredo AWS_ROLE_ARN"
+        value: ${{ jobs.verificar.outputs.configurada }}
+
+permissions:
+  contents: read
+
+jobs:
+  verificar:
+    name: Conferir os segredos da conta
+    runs-on: ubuntu-latest
+    outputs:
+      configurada: ${{ steps.ver.outputs.configurada }}
+    steps:
+      - id: ver
+        env:
+          # Pelo `env`, nunca interpolado direto no `run:`. O valor não é
+          # impresso em nenhum ramo abaixo: só se testa se está vazio.
+          ROLE: ${{ secrets.AWS_ROLE_ARN }}
+        run: |
+          if [ -n "$ROLE" ]; then
+            echo "configurada=true" >> "$GITHUB_OUTPUT"
+            echo "AWS_ROLE_ARN presente: os jobs da AWS vão rodar."
+          else
+            echo "configurada=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Conta AWS nao configurada::Os jobs que tocam a AWS foram pulados porque o segredo AWS_ROLE_ARN nao existe neste repositorio. Isto e esperado enquanto o bootstrap nao foi feito. Para habilitar, rode ./scripts/criar-backend.sh e ./scripts/configurar-oidc.sh e registre os tres segredos conforme a secao Passo a passo do README. Nada aqui esta quebrado."
+          fi

@@ -34,6 +34,16 @@ worker-jvm/target/
 crash.log
 # .terraform.lock.hcl é versionado de propósito: fixa o hash dos providers.
 
+# Valores LOCAIS de cada integrante do grupo — o IP de casa, principalmente.
+# O Terraform carrega qualquer `*.auto.tfvars` automaticamente e os valores
+# sobrepõem os de terraform.tfvars, então dá para configurar o seu acesso sem
+# nunca tocar um arquivo versionado. É deliberado: endereço IP é dado pessoal,
+# este repositório é público, e o security group abre Consul e RabbitMQ (que
+# não têm autenticação) justamente para esses endereços. Publicar a lista
+# diria a um estranho exatamente quais IPs alcançam um Consul sem senha.
+# Ver a seção "Passo a passo" do README.
+*.auto.tfvars
+
 # ---------------------------------------------------------------------------
 # Segredos e credenciais
 # ---------------------------------------------------------------------------
@@ -42,6 +52,11 @@ crash.log
 *.pem
 *.key
 credentials
+
+# ID da conta AWS, fixado no primeiro uso por scripts/lib/comum.sh. Não é
+# credencial — ninguém entra na AWS com ele — mas em repositório público serve
+# de ponto de partida para enumerar roles e para phishing de suporte.
+.conta-aws
 
 # ---------------------------------------------------------------------------
 # Scratch de execução de plano (superpowers)

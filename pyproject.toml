@@ -18,7 +18,7 @@ dependencies = [
     # Cliente HTTP direto em vez de biblioteca de Consul porque a API é simples,
     # e porque deixa o relatório poder classificar o fluxo honestamente como HTTP.
     "requests>=2.32",
-    # Armazém de blobs compatível com S3 (MinIO)
+    # Armazém de blobs falado em S3 — rclone no compose, S3 de verdade na AWS
     "boto3>=1.35",
     # Painel de monitoramento
     "fastapi>=0.115",
@@ -31,6 +31,11 @@ dev = [
     "pytest>=8.3",
     "pytest-timeout>=2.3",
     "ruff>=0.8",
+    # O TestClient do painel é do starlette, que delega o transporte a um cliente
+    # HTTP externo e exige httpx2 desde a 1.x. Sem esta linha, tests/test_painel.py
+    # nem chega a ser coletado — foi assim que o CI quebrou enquanto passava aqui:
+    # esta máquina tinha um httpx antigo vindo de carona de outra instalação.
+    "httpx2>=0.1",
 ]
 
 [build-system]
@@ -58,5 +63,5 @@ testpaths = ["tests"]
 pythonpath = ["."]
 timeout = 60
 markers = [
-    "integracao: exige Consul, RabbitMQ ou MinIO rodando (docker compose up -d)",
+    "integracao: exige Consul, RabbitMQ ou o armazém de blobs rodando (docker compose up -d)",
 ]

@@ -15,7 +15,16 @@ permissions:
   id-token: write
 
 jobs:
+  conta:
+    uses: ./.github/workflows/conta-configurada.yml
+    secrets: inherit
+
   desligar:
+    needs: conta
+    # Sem esta guarda o cron diário falharia todo dia antes do bootstrap, e um
+    # alarme que sempre soa é um alarme que ninguém mais lê — justamente o que
+    # não se pode perder num freio de mão de custo.
+    if: needs.conta.outputs.configurada == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: aws-actions/configure-aws-credentials@v4
