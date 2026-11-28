@@ -10,7 +10,7 @@ retoma em outro, de outra arquitetura, do ponto onde parou.
 
 ---
 
-> ## ⚠️ Antes de tudo: isto gasta crédito da AWS
+> ## ⚠️ Antes de tudo:
 >
 > As duas instâncias ligadas custam **US$ 0,068 por hora**. Ligadas 24 horas por
 > dia durante um mês, consomem **US$ 49** — o crédito inteiro deste projeto.
