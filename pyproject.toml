@@ -46,6 +46,11 @@ line-length = 100
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
 
+[tool.ruff.lint.isort]
+# `conftest` é do projeto, não de terceiros: os testes importam ajudantes dele
+# pelo nome simples, que é o que o modo de import do pytest resolve.
+known-first-party = ["minigrid", "conftest"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # A raiz entra no sys.path para `import minigrid` funcionar sem instalação
