@@ -192,9 +192,15 @@ uv pip install -e ".[dev]"
 cp .env.exemplo .env
 docker compose up -d --wait
 
-.venv/bin/python -m pytest tests/ -q          # 165 testes
+.venv/bin/python -m pytest tests/ -q          # 171 testes
 cd worker-jvm && mvn test                     # 13 testes Java
 ```
+
+> **Uma execução por vez.** Os testes de integração compartilham o mesmo Consul
+> e o mesmo RabbitMQ, e a limpeza de estado que uma execução faz entre testes
+> destrói as sessões de outra que esteja rodando em paralelo. `pytest -n` quebra
+> pelo mesmo motivo. No CI isso não acontece porque cada job tem os próprios
+> `services`.
 
 Ensaiar a demonstração:
 

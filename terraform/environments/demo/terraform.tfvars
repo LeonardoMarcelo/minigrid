@@ -16,7 +16,18 @@ ips_permitidos = [
   # "SEU.IP.AQUI/32",
 ]
 
-email_alerta = "voce@exemplo.com"
+# Para onde os alertas de orçamento vão. NÃO versionado com valor real: este
+# repositório é público, e endereço de e-mail em repositório público vira alvo
+# de varredura automatizada.
+#
+# Informe o seu de um destes jeitos:
+#   terraform apply -var="email_alerta=voce@exemplo.com"
+#   export TF_VAR_email_alerta="voce@exemplo.com"
+#   ou descomente a linha abaixo em uma cópia local (o .gitignore não a cobre,
+#   então prefira as duas opções acima)
+#
+# email_alerta = "voce@exemplo.com"
+
 teto_dolares = "50"
 
 # ---------------------------------------------------------------------------
