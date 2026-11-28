@@ -1,0 +1,56 @@
+# ---------------------------------------------------------------------------
+# Python
+# ---------------------------------------------------------------------------
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Stubs gerados pelo protoc a partir de api/minigrid.proto.
+# Ficam fora do repositório de propósito: o contrato versionado é o .proto,
+# e código gerado no git vira conflito de merge sem informação nenhuma.
+# Regenerar com ./scripts/gerar-stubs.sh
+minigrid/api_gerada/*
+!minigrid/api_gerada/__init__.py
+
+# ---------------------------------------------------------------------------
+# Java
+# ---------------------------------------------------------------------------
+worker-jvm/target/
+
+# ---------------------------------------------------------------------------
+# Terraform — nunca versionado
+# ---------------------------------------------------------------------------
+# O state descreve a infraestrutura inteira e contém valores sensíveis.
+# Ele mora no S3, cifrado. Ver terraform/environments/demo/backend.tf
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+# .terraform.lock.hcl é versionado de propósito: fixa o hash dos providers.
+
+# ---------------------------------------------------------------------------
+# Segredos e credenciais
+# ---------------------------------------------------------------------------
+.env
+.env.local
+*.pem
+*.key
+credentials
+
+# ---------------------------------------------------------------------------
+# Scratch de execução de plano (superpowers)
+# ---------------------------------------------------------------------------
+.superpowers/
+
+# ---------------------------------------------------------------------------
+# Artefatos de entrega e sistema operacional
+# ---------------------------------------------------------------------------
+minigrid-entrega.zip
+RELATORIO.pdf
+.DS_Store

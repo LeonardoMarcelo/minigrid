@@ -181,7 +181,7 @@ Decididas por mim, com o motivo que vai para o relatório. Todas revisáveis.
 | RPC cliente ↔ coordenador | **gRPC** (protobuf, HTTP/2 sobre TCP) | Interface declarada em IDL (`.proto`), empacotamento binário gerado por ferramenta, e *server-streaming* nativo — que é exatamente o mecanismo de notificação assíncrona que o requisito B pede. Com REST seria preciso inventar polling ou SSE à mão. |
 | Mensageria | **RabbitMQ** | Citado no enunciado; filas duráveis, confirmação de publicação, `ack` manual com `requeue` (base da migração), exchange `topic` para publicação/assinatura e interface web que rende imagem de vídeo. |
 | Serviço de nomes e coordenação | **Consul** | Resolve registro de serviços *e* eleição de líder com a mesma ferramenta (sessão + lock em KV), tem KV para checkpoints e tem interface web — o etcd não tem UI, e o ZooKeeper exigiria código de receita bem maior. |
-| Armazenamento de blobs | **MinIO** (um contêiner) | Entradas e resultados binários (imagens) precisam ser alcançáveis pelos dois hosts. O KV do Consul tem limite de 512 KB; mensagem AMQP com imagem dentro é má prática. Compatível com S3, e mantém o sistema portátil para `docker compose up` em qualquer máquina. |
+| Armazenamento de blobs | **`rclone serve s3`** (um contêiner) | Entradas e resultados binários (imagens) precisam ser alcançáveis pelos dois hosts. O KV do Consul tem limite de 512 KB; mensagem AMQP com imagem dentro é má prática. Compatível com S3, e mantém o sistema portátil para `docker compose up` em qualquer máquina. <br><br>**Esta linha dizia MinIO até 28/11/2026**, quando o repositório `minio/minio` foi retirado do Docker Hub (404) e o `quay.io/minio/minio` passou a exigir autenticação. Avaliados SeaweedFS (~700 MB, configuração zero) e Garage (27 MB, mas exige layout, chave e balde antes de aceitar escrita, e a imagem é distroless, sem shell para rodar o init). Escolhido rclone: 125 MB, amd64 e arm64, sobe usável em um comando sem contêiner de inicialização. Limite conhecido: `serve s3` não implementa multipart completo — irrelevante para objetos pequenos. Consequência de design que ficou: o código fala S3 por `boto3` com `endpoint_url` configurável, então trocar de armazém, ou apontar para o S3 real da AWS, é mudança de variável de ambiente. |
 | Checkpoints | **Consul KV** | São pequenos e textuais por decisão de design (ver §7-E). Um contêiner a menos que usar Redis. |
 | Programa legado encapsulado | **ImageMagick `convert`** | Programa de linha de comando real, pré-existente, e processamento de imagem é o primeiro exemplo citado pelo próprio enunciado. O resultado é visual, o que ajuda no vídeo. |
 | Linguagem do núcleo | **Python 3.12** | Cliente, middleware, coordenador, trabalhador conteinerizado, painel. |
@@ -211,7 +211,7 @@ Decididas por mim, com o motivo que vai para o relatório. Todas revisáveis.
         │  │                              │        │   --profile arm up -d        │     │
         │  │  consul            :8500 ◄───┼────────┼─ trabalhador-arm64           │     │
         │  │  rabbitmq     :5672 :15672◄──┼────────┼─   (contêiner, aarch64)      │     │
-        │  │  minio             :9000 ◄───┼────────┼─                             │     │
+        │  │  armazem           :9000 ◄───┼────────┼─                             │     │
         │  │  coordenador-1     :50051    │        │ ./scripts/iniciar-worker-    │     │
         │  │  coordenador-2     :50051    │        │     jvm.sh   (no host) ──────┼──┐  │
         │  │  trabalhador-amd64           │        │  worker-jvm (máquina virtual │  │  │
@@ -245,7 +245,7 @@ administrativo é via SSM Session Manager.
 │   checkpoints ........ salvar e retomar                     │
 ├─────────────────────────────────────────────────────────────┤
 │ TRANSPORTE    gRPC/HTTP-2 (TCP 50051) · AMQP 0-9-1 (TCP 5672)│
-│               HTTP (Consul 8500, MinIO 9000) · pipes POSIX  │
+│               HTTP (Consul 8500, armazém 9000) · pipes POSIX  │
 ├─────────────────────────────────────────────────────────────┤
 │ SO / AMBIENTE Linux + namespaces + cgroups v2 (contêiner)   │
 │   VIRTUAL     JVM (máquina virtual de processo)             │
@@ -270,7 +270,7 @@ cliente                coordenador-líder         RabbitMQ              trabalha
   │                          │                       │                      │─ checkpoint → Consul KV
   │◄══ "concluida" ══════════│◄══════════════════════│◄─ evento ────────────│─ ack
   │                          │                       │                      │
-  │─ ObterResultado ────────►│── busca no MinIO      │                      │
+  │─ ObterResultado ────────►│── busca no armazém      │                      │
   │◄─ bytes ─────────────────│                       │                      │
 ```
 
@@ -285,7 +285,7 @@ fachada `MiniGridCliente`, com quatro operações:
 
 ```python
 class MiniGridCliente:
-    def submeter(self, tarefa: Tarefa) -> str: ...              # devolve id, não bloqueia
+    def submeter(self, tarefa: Tarefa) -> str: ...  # devolve id, não bloqueia
     def consultar_estado(self, id_tarefa: str) -> Estado: ...
     def obter_resultado(self, id_tarefa: str) -> bytes: ...
     def acompanhar(self, id_tarefa: str) -> Iterator[Evento]: ...
@@ -386,7 +386,7 @@ do modelo.
 | 5 | fila → trabalhador | AMQP, `ack` manual | assíncrona | **persistente** | discreta |
 | 6 | trabalhador → exchange de eventos | AMQP, publicação/assinatura | assíncrona | transiente (por decisão) | discreta |
 | 7 | exchange → painel | AMQP, assinatura | assíncrona | transiente | fluxo |
-| 8 | trabalhador → MinIO (entrada e resultado) | HTTP / S3 | síncrona | **persistente** | fluxo |
+| 8 | trabalhador → armazém de blobs (entrada e resultado) | HTTP / S3 | síncrona | **persistente** | fluxo |
 | 9 | trabalhador → Consul KV (checkpoint) | HTTP | síncrona | **persistente** | discreta |
 | 10 | trabalhador → Consul (registro, TTL) | HTTP | síncrona | persistente enquanto a sessão vive | discreta |
 | 11 | coordenador ↔ Consul (lock de liderança) | HTTP, *blocking query* | síncrona bloqueante | **persistente** | discreta |
@@ -459,7 +459,7 @@ honesta.
   "afinidade": "qualquer | amd64 | arm64",
   "codigo": "<fonte Python ou .jar em base64>",
   "ponto_de_entrada": "executar",
-  "entrada": { "uri": "minio://minigrid/entradas/<id>", "ou_inline": "..." },
+  "entrada": { "uri": "s3://minigrid/entradas/<id>", "ou_inline": "..." },
   "checkpoint": null
 }
 ```
@@ -518,7 +518,7 @@ um `x86_64`.
 
 **Recursos locais a reestabelecer no destino** — o enunciado pede isso
 explicitamente, e o relatório vai listar: o diretório temporário de trabalho é
-recriado; a entrada é rebaixada do MinIO pela URI (é por isso que entrada grande
+recriado; a entrada é rebaixada do armazém pela URI (é por isso que entrada grande
 não viaja na mensagem); a conexão AMQP e o canal são novos; a sessão Consul e a
 verificação TTL são do trabalhador de destino, não do de origem; o `.jar` é
 recarregado em um `ClassLoader` novo; qualquer arquivo parcial do `convert` é
@@ -526,7 +526,7 @@ descartado e o lote recomeça do último arquivo confirmado no checkpoint. Nada 
 descritor de arquivo ou conexão atravessa a migração — e isso é uma propriedade
 do design, não uma limitação acidental.
 
-**Idempotência.** O resultado é escrito em `minio://minigrid/resultados/<id>`,
+**Idempotência.** O resultado é escrito em `s3://minigrid/resultados/<id>`,
 com o mesmo nome; reexecução de bloco sobrescreve em vez de duplicar.
 
 ### F — Nomeação e coordenação
@@ -590,7 +590,7 @@ Um único `docker-compose.yml` na raiz de `infra_sd/`, com profiles:
 
 | Comando | Onde | O que sobe |
 |---|---|---|
-| `docker compose up -d` | EC2-A | consul, rabbitmq, minio, coordenador-1, coordenador-2, trabalhador-amd64, painel |
+| `docker compose up -d` | EC2-A | consul, rabbitmq, armazem, coordenador-1, coordenador-2, trabalhador-amd64, painel |
 | `docker compose --profile arm up -d` | EC2-B | trabalhador-arm64 |
 | `docker compose --profile local up -d` | máquina do aluno | tudo, mais o trabalhador arm64 emulado por QEMU |
 | `./scripts/iniciar-worker-jvm.sh` | EC2-A ou EC2-B | worker-jvm no host, fora de contêiner |
@@ -814,7 +814,7 @@ Decisões internas que não mudam o que é entregue:
 Cada etapa termina em algo demonstrável, para que o vídeo possa ser gravado por
 partes se o prazo apertar.
 
-1. Esqueleto do repositório, `.proto`, compose com Consul, RabbitMQ e MinIO
+1. Esqueleto do repositório, `.proto`, compose com Consul, RabbitMQ e o armazém de blobs
    subindo localmente.
 2. Coordenador com gRPC e os quatro métodos; cliente de linha de comando;
    tarefa executando em um trabalhador conteinerizado. **Cobre A parcial, B, C.**
