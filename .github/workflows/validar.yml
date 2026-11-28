@@ -93,6 +93,21 @@ jobs:
           distribution: temurin
           java-version: "21"
 
+      # ImageMagick é o "programa legado" do requisito E. Sem ele, os cinco
+      # testes do wrapper se PULAM, e o requisito deixa de ser verificado pelo
+      # pipeline sem que o resumo diga isso.
+      - name: ImageMagick, o programa legado do requisito E
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq imagemagick
+          convert -version | head -1
+
+      # O jar precisa existir ANTES da coleta do pytest: a condição de pulo é
+      # avaliada no import do módulo de teste, não na hora de rodar. Sem ele, o
+      # teste do script de inicialização do requisito G se pularia.
+      - name: Construir o jar do trabalhador JVM
+        run: mvn -q -B -f worker-jvm/pom.xml package -DskipTests
+
       - name: Testes
         env:
           CONSUL_TESTE: localhost:8500
@@ -103,7 +118,31 @@ jobs:
         # UMA execução por job. Os testes de integração compartilham o mesmo
         # Consul e RabbitMQ, e a limpeza que um faz entre testes destrói as
         # sessões de outro rodando em paralelo. `pytest -n` quebraria aqui.
-        run: .venv/bin/python -m pytest tests/ -q --timeout 180
+        #
+        # `-rs` lista NOME e MOTIVO de cada teste pulado. Sem isso o resumo diz
+        # só "N skipped", e um teste que deixou de rodar por falta de ferramenta
+        # no runner é indistinguível de um que nunca existiu — a mesma classe de
+        # engano da matriz de plataforma que fingia duas arquiteturas.
+        #
+        # `set -o pipefail` é obrigatório: o GitHub roda `bash -e`, sem pipefail,
+        # então um pytest que falhasse antes do `tee` sairia com o código do tee
+        # e o passo passaria verde.
+        run: |
+          set -o pipefail
+          .venv/bin/python -m pytest tests/ -q -rs --timeout 180 | tee /tmp/pytest-saida.txt
+
+      - name: A verificação cruzada com o Java não pode ter sido pulada
+        # Esse teste é o que impede um lado de passar enquanto o outro está
+        # quebrado. Pulado, ele não protege nada — e pulado é o estado normal
+        # de quem não tem JDK, então o CI tem de exigir explicitamente que ele
+        # tenha RODADO.
+        run: |
+          if grep -q "test_os_testes_java_passam" /tmp/pytest-saida.txt; then
+            echo "::error::a suíte Java não rodou de dentro da Python; o JDK do runner falhou"
+            grep "test_os_testes_java_passam" /tmp/pytest-saida.txt
+            exit 1
+          fi
+          echo "a suíte Java rodou de dentro da suíte Python"
 
       - name: Confirmar em que arquitetura este job rodou
         run: |
