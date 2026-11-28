@@ -115,6 +115,46 @@ def repo(consul):
     return RepositorioCheckpoints(consul)
 
 
+def criar_png(diretorio, largura: int, altura: int, nome: str = "entrada.png"):
+    """Escreve um PNG válido de cor única. Devolve o caminho.
+
+    Escrito à mão com `zlib` e `struct` em vez de gerado pelo ImageMagick: o
+    teste do wrapper precisa provar que o ImageMagick CONVERTEU, e usar o
+    próprio ImageMagick para produzir a entrada confundiria as duas coisas.
+    """
+    import struct
+    import zlib
+
+    def pedaco(tipo: bytes, dados: bytes) -> bytes:
+        return (
+            struct.pack(">I", len(dados))
+            + tipo
+            + dados
+            + struct.pack(">I", zlib.crc32(tipo + dados) & 0xFFFFFFFF)
+        )
+
+    ihdr = struct.pack(">IIBBBBB", largura, altura, 8, 2, 0, 0, 0)  # 8 bits, RGB
+    linhas = b"".join(b"\x00" + b"\xff\x00\x00" * largura for _ in range(altura))
+    conteudo = (
+        b"\x89PNG\r\n\x1a\n"
+        + pedaco(b"IHDR", ihdr)
+        + pedaco(b"IDAT", zlib.compress(linhas))
+        + pedaco(b"IEND", b"")
+    )
+    caminho = diretorio / nome if hasattr(diretorio, "__truediv__") else None
+    caminho.write_bytes(conteudo)
+    return caminho
+
+
+def dimensoes(caminho) -> tuple[int, int]:
+    """Lê largura e altura do IHDR de um PNG, sem depender de biblioteca externa."""
+    import struct
+
+    dados = open(caminho, "rb").read(24)
+    assert dados[:8] == b"\x89PNG\r\n\x1a\n", f"{caminho} não é PNG"
+    return struct.unpack(">II", dados[16:24])
+
+
 class _Interrompe(Exception):
     """Sinal interno: simula o trabalhador morrendo no meio de um bloco."""
 
