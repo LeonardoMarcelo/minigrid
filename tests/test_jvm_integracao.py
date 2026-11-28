@@ -11,6 +11,7 @@ se aceita uma tarefa.
 """
 
 import os
+import pathlib
 import shutil
 import subprocess
 
@@ -28,8 +29,42 @@ def _maven_disponivel() -> bool:
     return shutil.which("mvn") is not None or os.path.exists("/opt/homebrew/bin/mvn")
 
 
+def _java_home() -> str | None:
+    """Um JAVA_HOME utilizável, ou None se não houver JDK nesta máquina.
+
+    O ambiente tem precedência, e é o que importa aqui: a primeira versão
+    disto FIXAVA o caminho do Homebrew do macOS, então em qualquer Linux ela
+    sobrescrevia um JDK perfeitamente instalado por um caminho inexistente. O
+    teste passava só nesta máquina, e falhava no CI das duas arquiteturas com
+    "JAVA_HOME environment variable is not defined correctly" — mensagem que
+    sugere ambiente mal configurado, não um caminho fixo no teste.
+    """
+    do_ambiente = os.environ.get("JAVA_HOME", "")
+    if do_ambiente and (pathlib.Path(do_ambiente) / "bin" / "java").exists():
+        return do_ambiente
+    # Só então o caminho do macOS, que é onde este projeto foi desenvolvido.
+    brew = pathlib.Path("/opt/homebrew/opt/openjdk@21")
+    if (brew / "bin" / "java").exists():
+        return str(brew)
+    return None
+
+
 def _jar_existe() -> bool:
     return os.path.exists(JAR)
+
+
+def test_java_home_prefere_o_jdk_do_ambiente(tmp_path, monkeypatch):
+    jdk = tmp_path / "jdk"
+    (jdk / "bin").mkdir(parents=True)
+    (jdk / "bin" / "java").touch()
+    monkeypatch.setenv("JAVA_HOME", str(jdk))
+    assert _java_home() == str(jdk)
+
+
+def test_java_home_recusa_caminho_que_nao_existe(monkeypatch):
+    """Um JAVA_HOME quebrado não deve ser repassado ao Maven como se servisse."""
+    monkeypatch.setenv("JAVA_HOME", "/caminho/que/nao/existe")
+    assert _java_home() != "/caminho/que/nao/existe"
 
 
 def descritor_jvm(id_tarefa: str, **extras) -> DescritorTarefa:
@@ -95,7 +130,7 @@ def test_o_formato_de_checkpoint_do_lado_java_e_o_mesmo_do_python():
     assert "validarNeutro" in fonte
 
 
-@pytest.mark.skipif(not _maven_disponivel(), reason="Maven ausente")
+@pytest.mark.skipif(not _maven_disponivel() or _java_home() is None, reason="Maven ou JDK ausente")
 def test_os_testes_java_passam():
     """Roda a suíte Java de dentro da suíte Python.
 
@@ -104,7 +139,7 @@ def test_os_testes_java_passam():
     eles é exatamente o que arruinaria a migração entre runtimes.
     """
     mvn = shutil.which("mvn") or "/opt/homebrew/bin/mvn"
-    ambiente = {**os.environ, "JAVA_HOME": "/opt/homebrew/opt/openjdk@21"}
+    ambiente = {**os.environ, "JAVA_HOME": _java_home()}
     resultado = subprocess.run(
         [mvn, "-q", "-B", "-f", "worker-jvm/pom.xml", "test"],
         capture_output=True,

@@ -769,4 +769,54 @@ a mesma coisa. Agora são runners de verdade — `ubuntu-latest` e
 `ubuntu-24.04-arm` — e um passo final falha se `uname -m` não bater com a
 arquitetura esperada. O requisito D passou a ser verificado a cada commit.
 
-Em todos os casos há teste nomeado para a regressão não voltar.
+### Lacunas encontradas ao validar o pipeline e varrer dados sensíveis
+
+**14. A suíte não tinha como rodar fora desta máquina.** Nenhuma linha do
+`pyproject.toml` declarava o cliente HTTP que o `TestClient` do painel usa.
+Aqui passava porque este computador tinha um `httpx` vindo de carona de outra
+instalação; num runner limpo, `tests/test_painel.py` não chegava a ser
+*coletado* e a suíte abortava com `exit 2` — nas duas arquiteturas. É o defeito
+mais instrutivo do lote: ele não aparece em nenhuma execução local, só na
+primeira instalação limpa, e atingiria qualquer integrante do grupo antes de
+atingir o CI. Declarado `httpx2`, que é o que o `starlette` 1.x exige; de
+quebra, desapareceu o único aviso que a suíte ainda emitia.
+
+**15. O ID da conta AWS estava em oito lugares versionados**, num repositório
+público. Ele não é credencial — ninguém autentica com ele, e a role do OIDC só
+pode ser assumida a partir deste repositório —, mas serve de ponto de partida
+para enumerar nomes de role e para phishing de suporte. A proteção que ele dava
+(recusar rodar na conta errada, engano que só se descobre pela fatura) foi
+preservada sem o número: `scripts/lib/comum.sh` fixa a conta no primeiro uso em
+`.conta-aws`, fora do git, e recusa qualquer outra depois disso.
+
+**16. O README mandava escrever o IP de casa num arquivo versionado.** Cada
+entrada de `ips_permitidos` é dado pessoal, e o Security Group abre Consul e
+RabbitMQ — que neste projeto não têm autenticação — justamente para esses
+endereços: publicar a lista diria a um estranho exatamente quais IPs alcançam
+um Consul sem senha. Agora vai em `local.auto.tfvars`, que o Terraform carrega
+sozinho e o `.gitignore` cobre.
+
+**17. O `terraform plan` ia parar no momento exato em que a conta fosse
+configurada.** `email_alerta` é obrigatória e não tinha valor versionado, então
+o workflow morreria com *No value for required variable* — e só ali, depois dos
+segredos existirem, longe de qualquer verificação anterior. O `terraform
+validate` do CI não pega isso porque `validate` não resolve valores de
+variável. Pior: o mesmo workflow comenta o plano **inteiro** no pull request, e
+o endereço apareceria dentro de `subscriber_email_addresses`; o mascaramento de
+segredo do GitHub não cobriria, porque ele filtra o log do job e o comentário é
+escrito pela API a partir de um arquivo em disco. A variável virou `sensitive`
+nas duas declarações, e o valor passa por segredo no CI.
+
+**18. Os workflows da AWS falhavam vermelho antes do bootstrap.** `Imagens`
+dispara a cada push e `Desligar` roda por *cron* diário: sem os segredos, o
+repositório ficaria permanentemente quebrado e o grupo receberia e-mail de
+falha todo dia por uma configuração pendente. Um alarme que sempre soa é um
+alarme que ninguém mais lê — e o freio de mão de custo é o último lugar onde se
+pode perder isso. Agora há uma porteira (`conta-configurada.yml`) que pula os
+jobs com um aviso explicando o que fazer, e eles voltam a rodar sozinhos quando
+o segredo existir.
+
+Dos dezoito, os treze primeiros e o 14 têm teste nomeado para a regressão não
+voltar. Os quatro últimos são de configuração e documentação, onde o que
+substitui o teste é a própria execução do pipeline: 15 e 16 são verificados por
+varredura do conteúdo versionado, e 17 e 18 pelo resultado dos workflows.
