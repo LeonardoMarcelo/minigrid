@@ -294,6 +294,13 @@ Cada integrante precisa de:
 | **G** | Um `docker-compose.yml` | `docker-compose.yml` | `validar.yml` job `compose` |
 | **G** | Script do ambiente não-contêiner | `scripts/iniciar-worker-jvm.sh` | `test_jvm_integracao.py` |
 
+Cada linha da coluna "Prova" roda **a cada commit, nas duas arquiteturas** —
+`x86_64` e `aarch64` nativo, em runners de verdade, com um passo que falha se
+`uname -m` não bater. O job instala ImageMagick e constrói o `.jar` antes da
+coleta justamente para que nenhuma dessas provas se transforme em teste pulado:
+o pytest roda com `-rs`, que imprime nome e motivo de cada pulo, e há um passo
+que **falha** se a verificação cruzada com a suíte Java tiver sido pulada.
+
 Detalhes das decisões: [`RELATORIO.md`](RELATORIO.md).
 Roteiro do vídeo: [`docs/VIDEO.md`](docs/VIDEO.md).
 
