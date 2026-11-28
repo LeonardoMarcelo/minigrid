@@ -40,7 +40,12 @@ import tempfile
 import threading
 from collections.abc import Callable
 
-from minigrid.tipos import DescritorTarefa, TarefaExcedeuTempo, TarefaFalhou
+from minigrid.tipos import (
+    DescritorTarefa,
+    PedidoDeMigracao,
+    TarefaExcedeuTempo,
+    TarefaFalhou,
+)
 
 LIMITE_PADRAO_S = 300
 
@@ -118,6 +123,13 @@ def executar_tarefa(
     signal.setitimer(signal.ITIMER_REAL, limite_segundos)
     try:
         return ponto(descritor.entrada, estado_inicial, salvar)
+    except PedidoDeMigracao:
+        # CONTROLE DE FLUXO, não falha. Vem do `salvar` do trabalhador quando
+        # o nó se detecta sobrecarregado, e atravessa o quadro da tarefa até
+        # aqui. Sem este `raise` explícito ela cairia no `except Exception`
+        # abaixo e chegaria ao trabalhador disfarçada de `TarefaFalhou` — a
+        # tarefa seria marcada como falhada em vez de migrada.
+        raise
     except TarefaFalhou:
         # Já é do domínio (inclusive TarefaExcedeuTempo); passa adiante.
         raise

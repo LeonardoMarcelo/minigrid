@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MiniGrid — painel</title>
+<style>
+  :root {
+    --fundo: #0f1117; --cartao: #171a23; --borda: #262b38;
+    --texto: #e6e8ee; --fraco: #8b93a7;
+    --recebida: #6b7280; --execucao: #3b82f6; --concluida: #22c55e;
+    --migrada: #f59e0b; --falhou: #ef4444;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 20px; background: var(--fundo); color: var(--texto);
+    font: 14px/1.5 ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  .sub { color: var(--fraco); margin-bottom: 20px; font-size: 12px; max-width: 80ch; }
+  .grade { display: grid; gap: 16px; grid-template-columns: 1fr; }
+  @media (min-width: 1100px) { .grade { grid-template-columns: 1fr 1fr; } }
+  section { background: var(--cartao); border: 1px solid var(--borda); border-radius: 8px; padding: 14px; }
+  section.larga { grid-column: 1 / -1; }
+  h2 { font-size: 13px; margin: 0 0 10px; color: var(--fraco); text-transform: uppercase; letter-spacing: .08em; }
+  .rolagem { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { text-align: left; color: var(--fraco); font-weight: 500; padding: 4px 8px; border-bottom: 1px solid var(--borda); white-space: nowrap; }
+  td { padding: 5px 8px; border-bottom: 1px solid #1d2130; white-space: nowrap; }
+  tr:last-child td { border-bottom: 0; }
+  .etiqueta { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px; color: #0b0d12; font-weight: 600; }
+  .recebida { background: var(--recebida); color: #fff; }
+  .em_execucao { background: var(--execucao); color: #fff; }
+  .concluida { background: var(--concluida); }
+  .migrada { background: var(--migrada); }
+  .falhou { background: var(--falhou); color: #fff; }
+  .barra { background: #0b0d12; border-radius: 3px; height: 6px; width: 90px; overflow: hidden; }
+  .barra > i { display: block; height: 100%; background: var(--execucao); }
+  .lider { color: var(--concluida); font-weight: 700; }
+  .vazio { color: var(--fraco); padding: 8px; }
+  .arq { color: var(--migrada); }
+</style>
+</head>
+<body>
+
+<h1>MiniGrid</h1>
+<p class="sub">
+  Middleware para execução distribuída de tarefas.
+  Os estados chegam por assinatura da exchange <code>minigrid.eventos</code> —
+  este painel é um assinante igual a qualquer outro e não consulta o
+  coordenador. Se passasse por ele, não provaria nada sobre publicação e
+  assinatura.
+</p>
+
+<div class="grade">
+  <section class="larga">
+    <h2>Tarefas</h2>
+    <div class="rolagem"><table>
+      <thead><tr>
+        <th>id</th><th>estado</th><th>progresso</th><th>trabalhador</th>
+        <th>arquitetura</th><th>detalhe</th>
+      </tr></thead>
+      <tbody id="tarefas"></tbody>
+    </table></div>
+  </section>
+
+  <section>
+    <h2>Trabalhadores registrados</h2>
+    <div class="rolagem"><table>
+      <thead><tr><th>id</th><th>arquitetura</th><th>ambiente</th><th>runtimes</th></tr></thead>
+      <tbody id="trabalhadores"></tbody>
+    </table></div>
+  </section>
+
+  <section>
+    <h2>Réplicas do coordenador</h2>
+    <div class="rolagem"><table>
+      <thead><tr><th>id</th><th>endereço</th><th>papel</th></tr></thead>
+      <tbody id="coordenadores"></tbody>
+    </table></div>
+  </section>
+
+  <section>
+    <h2>Catálogo de serviços</h2>
+    <div class="rolagem"><table>
+      <thead><tr><th>nome</th><th>tipo</th><th>interface</th></tr></thead>
+      <tbody id="catalogo"></tbody>
+    </table></div>
+  </section>
+
+  <section>
+    <h2>Chamadas interceptadas</h2>
+    <div class="rolagem"><table>
+      <thead><tr><th>método</th><th>origem</th><th>ms</th><th>código</th></tr></thead>
+      <tbody id="chamadas"></tbody>
+    </table></div>
+  </section>
+</div>
+
+<script>
+"use strict";
+
+// Toda a montagem de tabela é por DOM, nunca por concatenação de HTML.
+// Não é formalidade: o campo `detalhe` de uma tarefa carrega a mensagem de
+// exceção do CÓDIGO QUE O USUÁRIO ENVIOU. Interpolar isso em HTML seria
+// transformar o mecanismo de mobilidade de código do requisito E em um vetor
+// de script no painel de quem está observando.
+const tarefas = new Map();
+
+function celula(texto, classe) {
+  const td = document.createElement("td");
+  td.textContent = texto ?? "";
+  if (classe) td.className = classe;
+  return td;
+}
+
+function etiquetaEstado(estado) {
+  const td = document.createElement("td");
+  const span = document.createElement("span");
+  span.className = "etiqueta " + (estado || "");
+  span.textContent = estado || "";
+  td.appendChild(span);
+  return td;
+}
+
+function barraProgresso(fracao) {
+  const td = document.createElement("td");
+  const barra = document.createElement("div");
+  barra.className = "barra";
+  const preenchida = document.createElement("i");
+  preenchida.style.width = Math.max(0, Math.min(100, Math.round((Number(fracao) || 0) * 100))) + "%";
+  barra.appendChild(preenchida);
+  td.appendChild(barra);
+  return td;
+}
+
+function trocarCorpo(id, linhas, colunas, textoVazio) {
+  const corpo = document.getElementById(id);
+  corpo.replaceChildren();
+  if (!linhas.length) {
+    const tr = document.createElement("tr");
+    const td = celula(textoVazio, "vazio");
+    td.colSpan = colunas;
+    tr.appendChild(td);
+    corpo.appendChild(tr);
+    return;
+  }
+  linhas.forEach((tr) => corpo.appendChild(tr));
+}
+
+function desenharTarefas() {
+  const ordenadas = [...tarefas.values()].sort((a, b) =>
+    String(b.instante ?? "").localeCompare(String(a.instante ?? "")));
+  const linhas = ordenadas.map((t) => {
+    const tr = document.createElement("tr");
+    tr.appendChild(celula(t.id_tarefa));
+    tr.appendChild(etiquetaEstado(t.estado));
+    tr.appendChild(barraProgresso(t.progresso));
+    tr.appendChild(celula(t.trabalhador || "-"));
+    tr.appendChild(celula(t.arquitetura || "-", "arq"));
+    tr.appendChild(celula(t.detalhe || ""));
+    return tr;
+  });
+  trocarCorpo("tarefas", linhas, 6, "nenhuma tarefa ainda");
+}
+
+async function atualizar(url, id, colunas, textoVazio, montarLinha) {
+  try {
+    const resposta = await fetch(url);
+    if (!resposta.ok) return;
+    const dados = await resposta.json();
+    trocarCorpo(id, dados.map(montarLinha), colunas, textoVazio);
+  } catch (erro) {
+    // O painel não cai por causa de uma consulta que falhou.
+  }
+}
+
+function linha(...celulas) {
+  const tr = document.createElement("tr");
+  celulas.forEach((c) => tr.appendChild(c));
+  return tr;
+}
+
+function atualizarTudo() {
+  atualizar("/api/trabalhadores", "trabalhadores", 4, "nenhum", (t) =>
+    linha(celula(t.id), celula(t.arquitetura, "arq"), celula(t.ambiente),
+          celula((t.runtimes || []).join(", "))));
+
+  atualizar("/api/coordenadores", "coordenadores", 3, "nenhuma", (c) => {
+    const papel = document.createElement("td");
+    if (c.lider) {
+      const forte = document.createElement("span");
+      forte.className = "lider";
+      forte.textContent = "LÍDER";
+      papel.appendChild(forte);
+    } else {
+      papel.textContent = "standby";
+    }
+    return linha(celula(c.id), celula(c.endereco), papel);
+  });
+
+  atualizar("/api/catalogo", "catalogo", 3, "vazio", (s) =>
+    linha(celula(s.nome), celula(s.tipo), celula(s.interface)));
+
+  atualizar("/api/chamadas", "chamadas", 4, "nenhuma", (c) =>
+    linha(celula(String(c.metodo || "").split("/").pop()), celula(c.origem),
+          celula((Number(c.duracao_ms) || 0).toFixed(1)), celula(c.codigo)));
+}
+
+// Carga inicial do KV: o painel pode ser aberto no meio da execução, e o que
+// ele mostra tem de ser a verdade do sistema, não o que ele presenciou.
+fetch("/api/tarefas")
+  .then((r) => r.json())
+  .then((lista) => {
+    lista.forEach((t) => tarefas.set(t.id_tarefa, t));
+    desenharTarefas();
+  })
+  .catch(() => {});
+
+// Daí em diante, tempo real pela assinatura de eventos.
+const fonte = new EventSource("/eventos");
+fonte.addEventListener("tarefa", (e) => {
+  const evento = JSON.parse(e.data);
+  tarefas.set(evento.id_tarefa, { ...(tarefas.get(evento.id_tarefa) || {}), ...evento });
+  desenharTarefas();
+});
+
+desenharTarefas();
+atualizarTudo();
+setInterval(atualizarTudo, 3000);
+</script>
+
+</body>
+</html>

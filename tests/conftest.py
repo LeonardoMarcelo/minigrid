@@ -82,6 +82,33 @@ def canal(conexao):
     return ch
 
 
+def mensagens_da_fila(nome_fila: str) -> dict:
+    """Pergunta ao RabbitMQ quantas mensagens a fila tem, e em que condição.
+
+    Distingue `ready` (esperando na fila) de `unacknowledged` (entregue a um
+    consumidor que ainda não confirmou). A distinção importa: uma mensagem
+    devolvida com `nack` é REENTREGUE na hora se o consumidor ainda está
+    ativo, então ela não aparece em `ready` — e um teste que olhasse só ali
+    concluiria que a tarefa se perdeu, quando ela está em voo.
+    """
+    import requests
+
+    usuario = os.environ.get("RABBITMQ_DEFAULT_USER", "minigrid")
+    senha = os.environ.get("RABBITMQ_DEFAULT_PASS", "minigrid")
+    base = os.environ.get("RABBITMQ_GESTAO", "http://localhost:15672")
+    resposta = requests.get(f"{base}/api/queues/%2F/{nome_fila}", auth=(usuario, senha), timeout=5)
+    if not resposta.ok:
+        return {"prontas": 0, "nao_confirmadas": 0, "total": 0}
+    dados = resposta.json()
+    prontas = dados.get("messages_ready", 0)
+    nao_confirmadas = dados.get("messages_unacknowledged", 0)
+    return {
+        "prontas": prontas,
+        "nao_confirmadas": nao_confirmadas,
+        "total": prontas + nao_confirmadas,
+    }
+
+
 @pytest.fixture
 def armazem():
     """Armazém de blobs apontado para o serviço do compose, com prefixo isolado.

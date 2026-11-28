@@ -64,6 +64,20 @@ class TarefaExcedeuTempo(TarefaFalhou):
     """A tarefa passou do limite de tempo e foi interrompida."""
 
 
+class PedidoDeMigracao(Exception):
+    """A tarefa deve voltar à fila com o checkpoint atual. NÃO é falha.
+
+    Mora aqui, e não no trabalhador, por uma razão que custou seis testes: ela
+    é levantada DENTRO do `salvar` que a tarefa chama, atravessa o quadro da
+    tarefa, e passa pelo executor no caminho de volta. O executor converte
+    qualquer exceção desconhecida em `TarefaFalhou` — então o pedido de
+    migração chegava ao trabalhador disfarçado de falha, e o gatilho de
+    sobrecarga do requisito E simplesmente não funcionava. Para o executor
+    poder deixá-la passar, ele precisa conhecê-la, e para isso ela tem de
+    viver na base.
+    """
+
+
 class ResolucaoFalhou(Exception):
     """Não foi possível resolver um nome no serviço de nomes.
 

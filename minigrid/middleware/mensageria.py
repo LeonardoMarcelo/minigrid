@@ -240,6 +240,40 @@ class Confirmacao:
             self.resolvida = True
 
 
+def registrar_consumo(
+    canal,
+    filas: list[str],
+    callback: Callable[[DescritorTarefa, Confirmacao], None],
+) -> list[str]:
+    """Liga o consumo e devolve as etiquetas, SEM bloquear.
+
+    Separado de `consumir_tarefas` porque quem desliga de forma ordenada
+    precisa CANCELAR o consumo antes de devolver a tarefa em andamento. Sem
+    essa ordem, o broker reentrega a mensagem ao próprio nó que está morrendo
+    — ele é um consumidor ativo até o último instante — e a migração para
+    outro trabalhador simplesmente não acontece.
+    """
+    canal.basic_qos(prefetch_count=1)
+
+    def _entregar(ch, metodo, _propriedades, corpo):
+        descritor = DescritorTarefa.de_json(json.loads(corpo))
+        callback(descritor, Confirmacao(ch, metodo.delivery_tag))
+
+    return [
+        canal.basic_consume(queue=fila, on_message_callback=_entregar, auto_ack=False)
+        for fila in filas
+    ]
+
+
+def cancelar_consumo(canal, etiquetas: list[str]) -> None:
+    """Para de receber entregas. Idempotente e tolerante a canal já fechado."""
+    for etiqueta in etiquetas:
+        try:
+            canal.basic_cancel(etiqueta)
+        except Exception:  # noqa: BLE001 — encerrando; canal pode estar fechado
+            pass
+
+
 def consumir_tarefas(
     canal,
     filas: list[str],
@@ -256,27 +290,13 @@ def consumir_tarefas(
     gatilho de migração do requisito E. Sem ele, o desligamento ordenado não
     teria por onde começar.
     """
-    canal.basic_qos(prefetch_count=1)
     fim = parar if parar is not None else threading.Event()
-
-    def _entregar(ch, metodo, _propriedades, corpo):
-        descritor = DescritorTarefa.de_json(json.loads(corpo))
-        callback(descritor, Confirmacao(ch, metodo.delivery_tag))
-
-    etiquetas = [
-        canal.basic_consume(queue=fila, on_message_callback=_entregar, auto_ack=False)
-        for fila in filas
-    ]
+    etiquetas = registrar_consumo(canal, filas, callback)
 
     # As entregas chegam por callback na thread do IOLoop; esta thread só
     # precisa não sair. É por isso que não há `start_consuming` aqui.
     fim.wait()
-
-    for etiqueta in etiquetas:
-        try:
-            canal.basic_cancel(etiqueta)
-        except Exception:  # noqa: BLE001 — encerrando; canal já pode estar fechado
-            pass
+    cancelar_consumo(canal, etiquetas)
 
 
 def assinar_eventos(canal, padrao: str, callback: Callable[[Evento], None]) -> str:

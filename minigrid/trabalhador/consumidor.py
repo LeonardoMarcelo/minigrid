@@ -36,6 +36,7 @@ from minigrid.tipos import (
     Afinidade,
     DescritorTarefa,
     Estado,
+    PedidoDeMigracao,
     Runtime,
     TarefaFalhou,
 )
@@ -43,10 +44,6 @@ from minigrid.trabalhador.executor import executar_tarefa
 from minigrid.trabalhador.sobrecarga import DetectorSobrecarga
 
 registrador = logging.getLogger("minigrid.trabalhador")
-
-
-class PedidoDeMigracao(Exception):
-    """Sinal interno: a tarefa deve voltar à fila com o checkpoint atual."""
 
 
 class Trabalhador:
@@ -82,6 +79,7 @@ class Trabalhador:
         self._parar = threading.Event()
         # A tarefa em andamento e seu último checkpoint, para o tratador de
         # SIGTERM poder devolvê-la sem precisar de estado global.
+        self._etiquetas: list[str] = []
         self._em_andamento: tuple[DescritorTarefa, object] | None = None
         self._ultimo_estado: dict = {}
         self._ultimo_progresso = "0.00"
@@ -228,13 +226,9 @@ class Trabalhador:
         filas = self.filas()
         registrador.info("trabalhador %s consumindo %s", self.id, filas)
 
-        consumo = threading.Thread(
-            target=mensageria.consumir_tarefas,
-            args=(self._canal, filas, self._receber, self._parar),
-            name=f"consumo-{self.id}",
-            daemon=True,
-        )
-        consumo.start()
+        # Registro direto, para esta classe ser dona das etiquetas: só assim
+        # `parar()` consegue cancelar o consumo ANTES de devolver a tarefa.
+        self._etiquetas = mensageria.registrar_consumo(self._canal, filas, self._receber)
 
         while not self._parar.is_set():
             try:
@@ -258,7 +252,17 @@ class Trabalhador:
         self._pendentes.put((descritor, confirmacao))
 
     def parar(self, devolver: bool = True) -> None:
-        """Desligamento ordenado. Gatilho 1 da migração."""
+        """Desligamento ordenado. Gatilho 1 da migração.
+
+        A ORDEM destas três linhas é o conteúdo do método, e inverter as duas
+        primeiras quebra a migração sem quebrar nenhum teste óbvio: enquanto o
+        consumo está ligado, este nó continua sendo destino de reentrega. Ele
+        devolveria a tarefa à fila e o broker a entregaria de volta a ele
+        mesmo, ainda que ele esteja morrendo. Cancelar primeiro é o que faz a
+        tarefa ir para OUTRO trabalhador.
+        """
+        mensageria.cancelar_consumo(self._canal, self._etiquetas)
+        self._etiquetas = []
         if devolver:
             self.devolver_em_andamento("desligamento ordenado do trabalhador")
         self._parar.set()

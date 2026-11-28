@@ -57,7 +57,7 @@ def _executar_sem_alarme(descritor, estado, salvar, limite_segundos=300):
     import shutil
 
     import minigrid.trabalhador.executor as ex
-    from minigrid.tipos import TarefaFalhou
+    from minigrid.tipos import PedidoDeMigracao, TarefaFalhou
 
     modulo, diretorio = ex._carregar_modulo(descritor.id_tarefa, descritor.codigo)
     try:
@@ -65,7 +65,7 @@ def _executar_sem_alarme(descritor, estado, salvar, limite_segundos=300):
         if not callable(ponto):
             raise TarefaFalhou(f"tarefa {descritor.id_tarefa}: sem ponto de entrada")
         return ponto(descritor.entrada, estado, salvar)
-    except TarefaFalhou:
+    except (PedidoDeMigracao, TarefaFalhou):
         raise
     except Exception as erro:
         raise TarefaFalhou(f"tarefa {descritor.id_tarefa}: {erro}") from erro
