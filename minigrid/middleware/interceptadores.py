@@ -102,18 +102,54 @@ class InterceptadorServidor(grpc.ServerInterceptor):
         metodo = handler_call_details.method
         registro = self._registro
 
+        def _registrar(pedido, contexto, inicio: float, codigo: str) -> None:
+            # O CONTEXTO tem precedência sobre a exceção, e não o contrário.
+            # `contexto.abort(NOT_FOUND)` levanta uma exceção interna do gRPC
+            # que não é `RpcError`, então um `except` genérico a classificaria
+            # como INTERNAL e o registro mentiria sobre o motivo da falha.
+            do_contexto = getattr(contexto, "code", lambda: None)()
+            if do_contexto not in (None, grpc.StatusCode.OK):
+                codigo = getattr(do_contexto, "name", str(do_contexto))
+            registro.adicionar(
+                RegistroChamada(
+                    metodo=metodo,
+                    origem=contexto.peer(),
+                    instante=_agora(),
+                    duracao_ms=(time.perf_counter() - inicio) * 1000,
+                    codigo=codigo,
+                    id_tarefa=_id_tarefa_de(pedido),
+                )
+            )
+
+        def _medir_fluxo(executar, pedido, contexto):
+            """Mede um server-streaming SEM consumi-lo.
+
+            A primeira versão fazia `list()` no gerador para poder medir a
+            chamada inteira. Era um defeito grave disfarçado de medição: o
+            cliente não receberia evento nenhum até o fluxo TERMINAR, o que
+            anula o propósito do `Acompanhar` (acompanhar em tempo real) e
+            pendura para sempre quando o estado terminal não chega. O
+            interceptador repassa cada item na hora e registra ao fim.
+            """
+            inicio = time.perf_counter()
+            codigo = "OK"
+            try:
+                yield from executar(pedido, contexto)
+            except grpc.RpcError as erro:
+                estado = getattr(erro, "code", lambda: None)()
+                codigo = getattr(estado, "name", "ERRO")
+                raise
+            except Exception:
+                codigo = "INTERNAL"
+                raise
+            finally:
+                _registrar(pedido, contexto, inicio, codigo)
+
         def _medir(executar, pedido, contexto, e_fluxo: bool):
             inicio = time.perf_counter()
             codigo = "OK"
             try:
-                resultado = executar(pedido, contexto)
-                if e_fluxo:
-                    # Em server-streaming o corpo só roda quando o cliente
-                    # consome. Materializar aqui é o que permite medir a
-                    # chamada inteira — e os fluxos deste sistema são curtos
-                    # (eventos de uma tarefa), então o custo é aceitável.
-                    resultado = list(resultado)
-                return resultado
+                return executar(pedido, contexto)
             except grpc.RpcError as erro:
                 codigo = getattr(erro, "code", lambda: None)() or "ERRO"
                 codigo = codigo.name if hasattr(codigo, "name") else str(codigo)
@@ -122,25 +158,7 @@ class InterceptadorServidor(grpc.ServerInterceptor):
                 codigo = "INTERNAL"
                 raise
             finally:
-                # O CONTEXTO tem precedência sobre a exceção, e não o
-                # contrário. `contexto.abort(NOT_FOUND)` levanta uma exceção
-                # interna do gRPC que não é `RpcError`, então o `except`
-                # genérico acima a classificaria como INTERNAL e o registro
-                # mentiria sobre o motivo da falha. O código real está no
-                # contexto, que é quem o servidor de fato enviou ao cliente.
-                do_contexto = getattr(contexto, "code", lambda: None)()
-                if do_contexto not in (None, grpc.StatusCode.OK):
-                    codigo = getattr(do_contexto, "name", str(do_contexto))
-                registro.adicionar(
-                    RegistroChamada(
-                        metodo=metodo,
-                        origem=contexto.peer(),
-                        instante=_agora(),
-                        duracao_ms=(time.perf_counter() - inicio) * 1000,
-                        codigo=codigo,
-                        id_tarefa=_id_tarefa_de(pedido),
-                    )
-                )
+                _registrar(pedido, contexto, inicio, codigo)
 
         if manipulador.unary_unary:
             return grpc.unary_unary_rpc_method_handler(
@@ -152,9 +170,7 @@ class InterceptadorServidor(grpc.ServerInterceptor):
             )
         if manipulador.unary_stream:
             return grpc.unary_stream_rpc_method_handler(
-                lambda pedido, contexto: iter(
-                    _medir(manipulador.unary_stream, pedido, contexto, e_fluxo=True)
-                ),
+                lambda pedido, contexto: _medir_fluxo(manipulador.unary_stream, pedido, contexto),
                 request_deserializer=manipulador.request_deserializer,
                 response_serializer=manipulador.response_serializer,
             )

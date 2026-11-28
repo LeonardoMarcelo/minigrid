@@ -68,13 +68,18 @@ class ServicoMiniGrid(minigrid_pb2_grpc.MiniGridServicer):
     def __init__(
         self,
         consul: ClienteConsul,
-        canal,
+        conexao,
         armazem: ArmazemBlobs,
         registro_chamadas: RegistroChamadas,
         eleicao: Eleicao,
     ):
         self._consul = consul
-        self._canal = canal
+        # A CONEXÃO, e não um canal pronto: `Acompanhar` precisa abrir um canal
+        # próprio por assinatura, e o `Channel` da API thread-safe do pika não
+        # expõe a conexão de volta. Receber a conexão evita o acoplamento
+        # invertido e deixa claro quem é dono do quê.
+        self._conexao = conexao
+        self._canal = conexao.channel()
         self._armazem = armazem
         self._chamadas = registro_chamadas
         self._eleicao = eleicao
@@ -176,7 +181,7 @@ class ServicoMiniGrid(minigrid_pb2_grpc.MiniGridServicer):
         id_tarefa = pedido.id_tarefa
 
         recebidos: queue.Queue = queue.Queue()
-        canal_proprio = self._canal.connection.channel()
+        canal_proprio = self._conexao.channel()
         mensageria.assinar_eventos(canal_proprio, f"tarefa.{id_tarefa}.#", recebidos.put)
 
         try:

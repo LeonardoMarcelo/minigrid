@@ -44,13 +44,14 @@ BALDE_S3 = os.environ.get("S3_BALDE", "minigrid")
 
 
 @pytest.fixture
-def canal():
-    """Canal AMQP com a topologia declarada e as filas de tarefa vazias.
+def conexao():
+    """Conexão AMQP. Componentes que abrem canal por assinatura precisam dela.
 
-    O purge é o que torna as contagens de mensagem determinísticas: sem ele,
-    um teste que deixa mensagem na fila quebra o seguinte.
+    O `Channel` da API thread-safe do pika não expõe a conexão de volta, então
+    quem precisa criar canais — o `Acompanhar` do coordenador, o
+    materializador — recebe a conexão, não um canal pronto.
     """
-    from minigrid.middleware import mensageria, transporte
+    from minigrid.middleware import transporte
 
     try:
         conexao = transporte.conexao_amqp(URL_RABBITMQ)
@@ -58,16 +59,27 @@ def canal():
         pytest.skip(
             f"RabbitMQ indisponível em {URL_RABBITMQ} ({erro}). Suba com: docker compose up -d"
         )
+    yield conexao
+    try:
+        conexao.close()
+    except Exception:
+        pass
+
+
+@pytest.fixture
+def canal(conexao):
+    """Canal AMQP com a topologia declarada e as filas de tarefa vazias.
+
+    O purge é o que torna as contagens de mensagem determinísticas: sem ele,
+    um teste que deixa mensagem na fila quebra o seguinte.
+    """
+    from minigrid.middleware import mensageria
 
     ch = conexao.channel()
     mensageria.declarar_topologia(ch)
     for fila in mensageria.FILAS_DE_TAREFA:
         ch.queue_purge(fila)
-    yield ch
-    try:
-        conexao.close()
-    except Exception:
-        pass
+    return ch
 
 
 @pytest.fixture
