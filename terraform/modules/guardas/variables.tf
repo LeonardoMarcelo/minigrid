@@ -18,4 +18,8 @@ variable "limiares_percentuais" {
 variable "email_alerta" {
   description = "Para onde o alerta vai. Sem isto a guarda não guarda nada."
   type        = string
+  # Precisa ser `sensitive` aqui também: a marcação não se propaga do ambiente
+  # para o módulo, e é dentro do módulo que o endereço entra no recurso que o
+  # plano imprime.
+  sensitive = true
 }

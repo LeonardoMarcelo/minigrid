@@ -17,13 +17,20 @@ env:
   AWS_REGION: us-east-1
 
 jobs:
+  conta:
+    uses: ./.github/workflows/conta-configurada.yml
+    secrets: inherit
+
   implantar:
     name: Atualizar as duas instâncias
-    # Não implanta se a construção das imagens falhou: puxar `latest` de um
-    # build quebrado substituiria um sistema funcionando por um que não sobe.
+    needs: conta
+    # Duas condições, e ambas precisam valer: a conta tem de estar configurada,
+    # e não se implanta se a construção das imagens falhou — puxar `latest` de
+    # um build quebrado substituiria um sistema funcionando por um que não sobe.
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      github.event.workflow_run.conclusion == 'success'
+      needs.conta.outputs.configurada == 'true' &&
+      (github.event_name == 'workflow_dispatch' ||
+       github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

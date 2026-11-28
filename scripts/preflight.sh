@@ -40,6 +40,10 @@ if command -v aws >/dev/null 2>&1; then
   conta="$(aws sts get-caller-identity --query Account --output text 2>/dev/null)"
   if [ -z "$conta" ]; then
     falhou "sem credencial AWS válida. Rode: aws configure"
+  elif [ -z "$CONTA_ESPERADA" ]; then
+    # Clone novo: ainda não há conta fixada, e isso não é falha. O primeiro
+    # script de bootstrap fixa a conta ativa em .conta-aws.
+    aviso "conta $conta ativa; ainda não fixada. O bootstrap a fixa em .conta-aws"
   elif [ "$conta" != "$CONTA_ESPERADA" ]; then
     falhou "conta $conta, esperada $CONTA_ESPERADA"
   else
