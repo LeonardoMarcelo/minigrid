@@ -5,12 +5,13 @@
 # serviço legado `imagem-convert` disponível neste nó — e é por isso que o
 # wrapper do requisito A só funciona de verdade aqui, e não no coordenador.
 #
-# O trabalhador é também o único contêiner que executa código recebido pela
-# rede (mobilidade fraca, requisito E). Daí os limites de CPU, memória e
-# número de processos declarados no docker-compose.yml: a fronteira de
-# isolamento deste sistema é o cgroup, não o interpretador.
+# A base é PARAMETRIZADA. Localmente o compose constrói `minigrid-base:local`;
+# no CI a base vem do ECR, com a tag do commit. Fixar `minigrid-base:local`
+# aqui fazia o build do CI falhar, porque essa tag não existe lá — e a falha
+# aparecia na publicação, longe da causa.
 # ---------------------------------------------------------------------------
-FROM minigrid-base:local
+ARG BASE=minigrid-base:local
+FROM ${BASE}
 
 USER root
 

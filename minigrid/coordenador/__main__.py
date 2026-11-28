@@ -54,7 +54,10 @@ def main() -> int:
     )
     armazem.garantir_balde()
 
-    chamadas = RegistroChamadas()
+    # O gancho publica cada chamada interceptada na exchange de eventos, para
+    # o painel — que é outro processo — poder mostrá-las. Sem isto o requisito
+    # A ficaria sem demonstração visual.
+    chamadas = RegistroChamadas(ao_registrar=lambda r: mensageria.publicar_chamada(canal, r))
     eleicao = Eleicao(ClienteConsul(os.environ["CONSUL"]), identidade, endereco)
 
     # O materializador roda nas DUAS réplicas, sempre. O vigia roda só quando

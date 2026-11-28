@@ -25,6 +25,7 @@ a tarefa trocou de nó E de arquitetura, e o progresso não voltou a zero.
 """
 
 import argparse
+import base64
 import json
 import os
 import pathlib
@@ -44,10 +45,34 @@ def _submeter(args) -> int:
         print(f"arquivo de tarefa não encontrado: {caminho}", file=sys.stderr)
         return 2
 
+    runtime = Runtime(args.runtime)
+
+    # Como o código é lido depende do runtime, e isto não é detalhe: uma
+    # tarefa Python é FONTE, uma tarefa JVM é BYTECODE. Ler um .jar como
+    # texto UTF-8 falha com UnicodeDecodeError, e a mensagem não diria o
+    # motivo real.
+    if runtime is Runtime.JVM:
+        codigo = base64.b64encode(caminho.read_bytes()).decode("ascii")
+    else:
+        try:
+            codigo = caminho.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            print(
+                f"{caminho} não é texto. Para enviar um .jar use --runtime jvm.",
+                file=sys.stderr,
+            )
+            return 2
+
+    # O ponto de entrada tem significados diferentes nos dois runtimes: nome
+    # de função no Python, nome de CLASSE na JVM.
+    ponto = args.ponto_de_entrada
+    if runtime is Runtime.JVM and ponto == "executar":
+        ponto = "br.minigrid.tarefas.MonteCarloPi"
+
     tarefa = Tarefa(
-        runtime=Runtime(args.runtime),
-        codigo=caminho.read_text(encoding="utf-8"),
-        ponto_de_entrada=args.ponto_de_entrada,
+        runtime=runtime,
+        codigo=codigo,
+        ponto_de_entrada=ponto,
         entrada=json.loads(args.entrada) if args.entrada else {},
         afinidade=Afinidade(args.afinidade),
     )
@@ -117,7 +142,11 @@ def construir_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="comando", required=True)
 
     p = sub.add_parser("submeter", help="submete um arquivo de tarefa")
-    p.add_argument("arquivo", help="arquivo .py (runtime python) ou .jar (runtime jvm)")
+    p.add_argument(
+        "arquivo",
+        help="arquivo .py (runtime python, lido como texto) "
+        "ou .jar (runtime jvm, lido como bytes e codificado em base64)",
+    )
     p.add_argument("--runtime", default="python", choices=[r.value for r in Runtime])
     p.add_argument(
         "--afinidade",

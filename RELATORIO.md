@@ -728,4 +728,45 @@ sempre quando o estado terminal não chegava.
 **6. O número de failover da seção 6.4 estava errado** por ignorar a margem do
 Consul, como já descrito.
 
+### Lacunas encontradas na revisão final
+
+Uma revisão sistemática, feita depois de o sistema estar "pronto", comparou o
+que este relatório AFIRMA com o que o código faz. Sete divergências:
+
+**7. O trabalhador nunca baixava a entrada do armazém.** A seção 5.5 afirmava
+que dados de entrada grandes são "rebaixados do armazém pela URI", e isso
+simplesmente não existia no código — o armazém só era usado para gravar
+resultado. Implementado em `consumidor.py:_resolver_entrada`, com teste.
+
+**8. A imagem do trabalhador não construía no CI.** O `Dockerfile.trabalhador`
+fixava `FROM minigrid-base:local`, uma tag que só existe na máquina de quem
+roda o compose. O workflow passava a base por `--build-arg`, que o Dockerfile
+ignorava. A falha apareceria na publicação, longe da causa. Base agora é `ARG`.
+
+**9. A aba de chamadas interceptadas do painel ficaria SEMPRE vazia.** O painel
+é um processo separado do coordenador, e o registro em memória do
+interceptador é invisível para ele. O endpoint respondia 200 com lista vazia, e
+nada indicava que o requisito A tinha perdido a demonstração visual. Corrigido
+publicando cada registro na exchange de eventos, com chave `chamada.<metodo>` —
+o requisito C servindo ao requisito A.
+
+**10. Faltavam `__init__.py`** em `minigrid/trabalhador` e `minigrid/painel`.
+Funcionava localmente por pacote de espaço de nomes; quebraria no empacotamento
+da imagem.
+
+**11. O cliente lia um `.jar` como texto UTF-8.** Submeter tarefa JVM falharia
+com `UnicodeDecodeError`, e a mensagem não diria o motivo. Agora o runtime
+decide: fonte é lida como texto, bytecode como bytes e codificado em base64.
+
+**12. O roteiro do vídeo mandava submeter um `.jar` que não existia.** Criado
+`scripts/gerar-tarefa-jvm.sh`, que empacota só a classe da tarefa — carga, não
+infraestrutura.
+
+**13. A matriz de plataforma do CI era teatro.** Ela rodava a mesma suíte duas
+vezes no MESMO runner x86, passando `linux/amd64` e `linux/arm64` como variável
+de ambiente que nada lia. O painel do GitHub exibia dois check verdes provando
+a mesma coisa. Agora são runners de verdade — `ubuntu-latest` e
+`ubuntu-24.04-arm` — e um passo final falha se `uname -m` não bater com a
+arquitetura esperada. O requisito D passou a ser verificado a cada commit.
+
 Em todos os casos há teste nomeado para a regressão não voltar.

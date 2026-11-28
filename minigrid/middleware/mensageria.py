@@ -195,6 +195,47 @@ def publicar_evento(canal, id_tarefa: str, estado: Estado, dados: dict) -> None:
     )
 
 
+def publicar_chamada(canal, registro) -> None:
+    """Divulga um registro de chamada interceptada.
+
+    Vai pela MESMA exchange de eventos, com chave `chamada.<metodo>`. Isso
+    existe por uma razão concreta: o painel é um PROCESSO SEPARADO do
+    coordenador, então o registro em memória do interceptador do coordenador
+    é invisível para ele. Sem esta publicação, a aba "chamadas interceptadas"
+    do painel ficaria permanentemente vazia — e o requisito A pareceria não
+    cumprido justamente onde ele seria demonstrado.
+
+    Transiente e sem `mandatory`, como os eventos de estado: métrica perdida
+    porque ninguém ouvia é irrelevante.
+    """
+    from dataclasses import asdict
+
+    carga = asdict(registro)
+    metodo_curto = str(carga.get("metodo", "")).split("/")[-1] or "desconhecido"
+    canal.basic_publish(
+        exchange=EXCHANGE_EVENTOS,
+        routing_key=f"chamada.{metodo_curto}",
+        body=json.dumps(carga, ensure_ascii=False).encode(),
+        properties=pika.BasicProperties(
+            delivery_mode=pika.DeliveryMode.Transient,
+            content_type="application/json",
+        ),
+    )
+
+
+def assinar_chamadas(canal, callback: Callable[[dict], None]) -> str:
+    """Assina os registros de chamada. Devolve o nome da fila criada."""
+    declaracao = canal.queue_declare(queue="", exclusive=True, auto_delete=True)
+    fila = declaracao.method.queue
+    canal.queue_bind(fila, EXCHANGE_EVENTOS, "chamada.#")
+
+    def _entregar(_ch, _metodo, _propriedades, corpo):
+        callback(json.loads(corpo))
+
+    canal.basic_consume(queue=fila, on_message_callback=_entregar, auto_ack=True)
+    return fila
+
+
 def _evento_de_json(carga: dict) -> Evento:
     """Monta o `Evento` do domínio a partir da carga recebida.
 

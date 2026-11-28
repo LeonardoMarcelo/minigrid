@@ -56,13 +56,9 @@ if quer_cena 1; then
   rodar_cliente trabalhadores
 
   narrar "O serviço de nomes também guarda quem é o coordenador LÍDER"
-  curl -s localhost:8500/v1/health/service/coordenador?passing \
-    | python3 -c 'import sys,json
-for i in json.load(sys.stdin):
-    s=i["Service"]
-    papel = "LIDER" if "lider" in (s.get("Tags") or []) else "standby"
-    print(f"  {s[chr(34)+chr(34)] if False else s[list(s)[0]]}" if False else f"  {s[chr(73)+chr(68)] if False else s[chr(73)+chr(68)]:22} {papel}")' 2>/dev/null \
-    || curl -s localhost:8500/v1/health/service/coordenador?passing | python3 -m json.tool | head -20
+  curl -s "localhost:8500/v1/health/service/coordenador?passing" \
+    | "$RAIZ/.venv/bin/python" "$RAIZ/scripts/lib/mostrar_coordenadores.py" \
+    || echo "  (nenhum coordenador registrado ainda)"
 fi
 
 # ---------------------------------------------------------------------------

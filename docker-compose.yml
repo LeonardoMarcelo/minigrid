@@ -189,6 +189,10 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile.trabalhador
+      args:
+        # Localmente a base é construída pelo serviço coordenador-1; no CI ela
+        # vem do ECR com a tag do commit, passada por --build-arg.
+        BASE: ${IMAGEM_BASE:-minigrid-base:local}
     image: minigrid-trabalhador:local
     container_name: minigrid-trabalhador
     command: ["python", "-m", "minigrid.trabalhador"]

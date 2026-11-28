@@ -56,13 +56,22 @@ class RegistroChamadas:
     `append` mas não para a leitura consistente de `ultimas`.
     """
 
-    def __init__(self, capacidade: int = 200):
+    def __init__(self, capacidade: int = 200, ao_registrar=None):
         self._itens: deque[RegistroChamada] = deque(maxlen=capacidade)
         self._lock = threading.Lock()
+        # Gancho opcional: o coordenador o usa para PUBLICAR cada registro,
+        # porque o painel roda em outro processo e não enxerga esta memória.
+        self._ao_registrar = ao_registrar
 
     def adicionar(self, registro: RegistroChamada) -> None:
         with self._lock:
             self._itens.append(registro)
+        if self._ao_registrar is not None:
+            try:
+                self._ao_registrar(registro)
+            except Exception:  # noqa: BLE001
+                # Publicar métrica nunca pode derrubar a chamada que ela mede.
+                registrador.debug("falha ao divulgar registro de chamada", exc_info=True)
         # Também em log estruturado: o painel mostra as últimas, o log guarda
         # todas, e é dele que sai a evidência para o relatório.
         registrador.info(json.dumps(asdict(registro), ensure_ascii=False))
