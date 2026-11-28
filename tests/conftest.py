@@ -70,6 +70,51 @@ def canal():
         pass
 
 
+@pytest.fixture
+def armazem():
+    """Armazém de blobs apontado para o serviço do compose, com prefixo isolado.
+
+    Cada teste grava sob um prefixo próprio para não enxergar o lixo do
+    anterior — mais barato e mais confiável que apagar o balde entre testes.
+    """
+    from minigrid.middleware.blobs import ArmazemBlobs
+
+    armazem = ArmazemBlobs(ENDPOINT_S3, CHAVE_S3, SEGREDO_S3, balde=BALDE_S3)
+    try:
+        armazem.garantir_balde()
+    except Exception as erro:
+        pytest.skip(
+            f"Armazém indisponível em {ENDPOINT_S3} ({erro}). Suba com: docker compose up -d"
+        )
+    return armazem
+
+
+@pytest.fixture
+def consul():
+    """Cliente do Consul apontado para o serviço do compose.
+
+    Limpa o prefixo `minigrid/` antes de entregar, para teste de eleição e de
+    checkpoint não herdarem estado de execução anterior.
+    """
+    from minigrid.middleware.consul import ClienteConsul
+
+    cliente = ClienteConsul(ENDERECO_CONSUL)
+    try:
+        cliente.kv_remover("minigrid", recursivo=True)
+    except Exception as erro:
+        pytest.skip(
+            f"Consul indisponível em {ENDERECO_CONSUL} ({erro}). Suba com: docker compose up -d"
+        )
+    return cliente
+
+
+@pytest.fixture
+def repo(consul):
+    from minigrid.middleware.checkpoints import RepositorioCheckpoints
+
+    return RepositorioCheckpoints(consul)
+
+
 def descritor_qualquer(**sobrescritas):
     """Um `DescritorTarefa` válido e sem afinidade, para testes de mensageria."""
     from minigrid.tipos import Afinidade, DescritorTarefa, Runtime
