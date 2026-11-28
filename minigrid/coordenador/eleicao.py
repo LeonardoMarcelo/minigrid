@@ -29,11 +29,14 @@ Duas coisas que não são óbvias e que custaram tempo:
   líder enquanto outro já assumiu — o clássico líder zumbi.
 """
 
+import logging
 import threading
 from collections.abc import Callable
 
 from minigrid.middleware.consul import ClienteConsul, _segundos_de
 from minigrid.middleware.descoberta import NOME_SERVICO_COORDENADOR, TAG_LIDER
+
+registrador = logging.getLogger("minigrid.eleicao")
 
 CHAVE_LIDER = "minigrid/lider"
 CHAVE_ENDERECO = "minigrid/lider/endereco"
@@ -112,11 +115,18 @@ class Eleicao:
         )
         self._thread.start()
 
-    def parar(self) -> None:
+    def parar(self, esperar_s: float = 15.0) -> None:
         """Desligamento ordenado: libera o lock e se despede do serviço de nomes.
 
         Liberar explicitamente é o que faz o standby assumir em segundos em vez
         de esperar o TTL inteiro. Só a morte abrupta paga o preço do TTL.
+
+        ESPERA A THREAD MORRER antes de retornar, e isso não é zelo: a thread
+        pode estar dentro de uma consulta bloqueante no Consul. Ao voltar dela
+        ela re-registra o serviço — e se `parar()` já tivesse retornado e o
+        desregistro já tivesse acontecido, o registro RESSUSCITA apontando para
+        um servidor gRPC que acabou de fechar. Quem resolvesse o nome depois
+        disso abriria canal para um coordenador morto.
         """
         self._parar.set()
         if self._sou_lider:
@@ -126,15 +136,28 @@ class Eleicao:
             except Exception:  # noqa: BLE001
                 pass
             self.ao_perder()
-        try:
-            self._consul.desregistrar_servico(self.identidade)
-        except Exception:  # noqa: BLE001
-            pass
         if self._sessao:
             try:
                 self._consul.destruir_sessao(self._sessao)
             except Exception:  # noqa: BLE001
                 pass
+
+        # A thread sai no topo do laço ao ver `_parar`; o pior caso é o tempo
+        # da consulta bloqueante em curso (2s) mais a folga da requisição.
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=esperar_s)
+            if self._thread.is_alive():
+                registrador.warning(
+                    "a thread de eleição de %s não encerrou em %.0fs; o registro "
+                    "pode ressuscitar e apontar para um servidor já fechado",
+                    self.identidade,
+                    esperar_s,
+                )
+        # Desregistra DEPOIS da thread morrer: antes, ela poderia re-registrar.
+        try:
+            self._consul.desregistrar_servico(self.identidade)
+        except Exception:  # noqa: BLE001
+            pass
 
     def simular_morte(self) -> None:
         """Para de renovar a sessão e de bater no check, SEM liberar o lock.
