@@ -179,6 +179,26 @@ class Trabalhador:
         import json
 
         id_tarefa = descritor.id_tarefa
+
+        # Quem já DEVOLVEU a tarefa não pode declarar que a concluiu.
+        #
+        # O cenário: o SIGTERM chega de outra thread, `devolver_em_andamento`
+        # publica `migrada` e faz o `nack` — mas nada interrompe o cálculo em
+        # curso, que segue até o fim e cairia aqui. O resultado seria um
+        # `concluida` assinado por um nó que entregou o trabalho, enquanto o
+        # nó de destino também o conclui: dois eventos de conclusão para a
+        # mesma tarefa, e o painel atribuindo-a a quem desistiu.
+        #
+        # A escrita do resultado é idempotente, então não há corrupção. O que
+        # há é uma mentira no histórico, e ela custa a leitura da demonstração.
+        if confirmacao.resolvida:
+            registrador.info(
+                "tarefa %s terminou aqui, mas já havia sido devolvida: "
+                "o resultado é descartado e quem a retomou é que a conclui",
+                id_tarefa,
+            )
+            self._em_andamento = None
+            return
         # Caminho FIXO derivado só do identificador: é isso que faz a
         # reentrega da mesma tarefa sobrescrever em vez de duplicar, e é por
         # isso que o sistema tolera a entrega "ao menos uma vez" do broker
