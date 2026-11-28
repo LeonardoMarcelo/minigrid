@@ -203,6 +203,11 @@ class ClienteConsul:
     def destruir_sessao(self, id_sessao: str) -> None:
         self._http.put(f"{self.base}/v1/session/destroy/{id_sessao}")
 
+    def sessoes(self) -> list[dict]:
+        """Lista as sessões ativas. Usado pelos testes para isolar execuções."""
+        resposta = self._http.get(f"{self.base}/v1/session/list")
+        return resposta.json() if resposta.ok else []
+
     def adquirir(self, chave: str, id_sessao: str, valor: Any) -> bool:
         """Tenta tomar o lock. Devolve se conseguiu.
 

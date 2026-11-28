@@ -100,6 +100,14 @@ def consul():
 
     cliente = ClienteConsul(ENDERECO_CONSUL)
     try:
+        # Destruir as sessões vivas antes de limpar as chaves, nesta ordem.
+        # Uma sessão de teste anterior que ainda detenha `minigrid/lider` faz o
+        # Consul aplicar LockDelay sobre a chave, e o teste seguinte não
+        # consegue eleger ninguém — foi exatamente o que derrubou dois testes
+        # de eleição que passavam isolados. Teste que só passa sozinho é pior
+        # que teste que falha.
+        for sessao in cliente.sessoes():
+            cliente.destruir_sessao(sessao["ID"])
         cliente.kv_remover("minigrid", recursivo=True)
     except Exception as erro:
         pytest.skip(

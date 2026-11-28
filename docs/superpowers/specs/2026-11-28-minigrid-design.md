@@ -548,15 +548,34 @@ O trabalhador bate `PUT /v1/agent/check/pass/ttl-<ID>` a cada 5 segundos. Se
 morrer, a verificação vai a `critical` em 15 s e o serviço é removido em 45 s.
 
 **Eleição de líder.** Cada coordenador cria uma sessão Consul
-(`TTL=15s`, `Behavior=release`, `LockDelay=5s`) e tenta
+(`TTL=10s`, `Behavior=release`, `LockDelay=2s`) e tenta
 `PUT /v1/kv/minigrid/lider?acquire=<sessao>`. Os **dois** se registram em Consul
 como serviço `coordenador`; o que ganha o lock escreve o próprio endereço em
 `minigrid/lider/endereco` e acrescenta a tag `lider` ao seu registro — é a tag,
 e não o registro, que muda na eleição. O perdedor fica em uma *blocking query*
 sobre a chave `minigrid/lider` e adquire o lock no instante em que ele é
 liberado. Quando o líder morre, a sessão expira pelo TTL, o lock é liberado e o
-standby assume em **no máximo 15 segundos** (TTL) **mais 5 segundos**
-(`LockDelay`). O coordenador não-líder continua escutando gRPC, mas responde
+standby assume.
+
+**O prazo real, medido e não estimado:** o Consul NÃO invalida uma sessão no
+TTL exato — ele aplica até o DOBRO do TTL como margem de segurança, e só então
+começa a contar o `LockDelay`. Medido nesta implementação, com TTL de 10 s e
+`LockDelay` de 5 s, o standby assumiu após **25,1 segundos**. Decompondo com
+TTL 10 s e `LockDelay` 2 s: o Consul **liberou** o lock em 20,1 s (= 2x o TTL)
+e a nova sessão **tomou** em 22,2 s (+ `LockDelay`). Esses 22,2 s são o piso
+imposto pelo Consul.
+
+O failover ponta a ponta medido na eleição real é de **25,5 segundos**, e o
+teste `test_standby_assume_quando_o_lider_cai` falha se passar de 30. A
+primeira versão do laço de disputa levava 33,8 s: depois de o lock ser
+liberado, a aquisição ainda falhava por causa do `LockDelay`, e a consulta
+bloqueante seguinte esperava a janela inteira de 10 s antes de tentar de novo.
+Encurtar essa janela para 2 s eliminou os ~8 s desperdiçados. Esta seção prometia "no máximo 15 s + 5 s = 20 s" antes de alguém
+medir; o número estava errado por ignorar a margem do Consul.
+
+Desligamento ORDENADO é outra história: o coordenador que sai libera o lock
+explicitamente e o standby assume em segundos, sem pagar TTL nenhum — há teste
+com TTL de 30 s que prova justamente isso. O coordenador não-líder continua escutando gRPC, mas responde
 `FAILED_PRECONDITION` informando o endereço do líder.
 
 **Como o cliente acha o coordenador sem saber o endereço.** O SDK consulta
@@ -787,7 +806,7 @@ limpa sem digitação ao vivo.
 |---|---|
 | Instância esquecida ligada come o crédito | Budgets em 10/25/40, `desligar.yml`, aviso no topo do README |
 | `deploy.resources.limits` não aplicar em compose fora de Swarm | Verificar na primeira entrega com `docker inspect` e leitura do cgroup; se falhar, usar `cpus:` e `mem_limit:` no nível do serviço |
-| TTL de sessão curto causa eleição oscilante | 15 s com `LockDelay` de 5 s é conservador; medir e documentar |
+| TTL de sessão curto causa eleição oscilante | Medido: TTL 10 s (mínimo do Consul) com `LockDelay` de 2 s dá failover de ~22 s sem oscilação; há teste provando que o líder vivo NÃO é destituído após 12 s |
 | Build `arm64` lento no CI | Runner `ubuntu-24.04-arm` nativo; `buildx` com QEMU apenas como alternativa, e só no push |
 | Checkpoint com dado dependente de arquitetura passa sem ser notado | Teste automatizado que escreve o checkpoint em uma arquitetura e o retoma na outra, rodando em matriz `linux/amd64` × `linux/arm64` no `validar.yml`; JSON estrito, serialização binária nativa proibida por revisão |
 | `t3.medium` não aguentar a pilha | Estimativa de 1,1 GB contra 4 GB disponíveis; se faltar, o painel é o primeiro a sair |
