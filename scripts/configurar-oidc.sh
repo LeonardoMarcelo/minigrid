@@ -133,13 +133,21 @@ aws iam put-role-policy --role-name "$NOME_ROLE" \
 ok "política aplicada"
 
 ARN="arn:aws:iam::${CONTA_ESPERADA}:role/${NOME_ROLE}"
+BUCKET_SUGERIDO="${AWS_BUCKET_NAME:-minigrid-tfstate-${CONTA_ESPERADA}}"
 cat <<FIM
 
-Pronto. Registre no GitHub:
+Pronto. Registre os quatro segredos no GitHub:
 
-  gh secret set AWS_ROLE_ARN --body "$ARN"
+  gh secret set AWS_ROLE_ARN    --body "$ARN"
+  gh secret set AWS_BUCKET_NAME --body "$BUCKET_SUGERIDO"
+  gh secret set AWS_BUCKET_FILE --body "minigrid/demo/terraform.tfstate"
+  gh secret set EMAIL_ALERTA    --body "SEU-EMAIL"   # alertas de orçamento
+
+Opcional, só se for rodar o apply pelo workflow em vez da sua máquina:
+
+  gh secret set IPS_PERMITIDOS  --body '["SEU.IP/32"]'
 
 Nenhuma chave de acesso foi criada. Confirme com:
 
-  aws iam list-access-keys --user-name admin_live
+  aws iam list-access-keys
 FIM

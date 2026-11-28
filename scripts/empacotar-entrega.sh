@@ -53,6 +53,9 @@ zip -r -q "$ZIP" . \
   -x 'worker-jvm/target/*' \
   -x 'minigrid/api_gerada/*_pb2*' \
   -x '**/.DS_Store' \
+  -x '.conta-aws' \
+  -x '**/*.auto.tfvars' \
+  -x '*.egg-info/*' \
   -x "$ZIP"
 ok "$(du -h "$ZIP" | cut -f1) em $ZIP"
 
@@ -76,6 +79,13 @@ verificar_ausencia 'tfstate'          "state do Terraform"
 verificar_ausencia '\.terraform/'     "cache do Terraform"
 verificar_ausencia '\.pem$|\.key$'    "chave privada"
 verificar_ausencia '_pb2'             "stubs gerados"
+# Os dois arquivos de valor LOCAL: a conta fixada e o IP de casa de cada um.
+verificar_ausencia '\.conta-aws'      "ID da conta AWS"
+verificar_ausencia 'auto\.tfvars'     "IPs do grupo"
+# `egg-info` é metadado de build e embute o README INTEIRO em PKG-INFO. Uma
+# cópia velha continua carregando o texto de antes de qualquer limpeza — foi
+# assim que o ID da conta sobreviveu à primeira varredura.
+verificar_ausencia 'egg-info'         "metadado de build"
 
 # Varredura de conteúdo: procura o padrão de chave de acesso da AWS em
 # qualquer arquivo de texto do zip. Caro, mas é a verificação que importa.
@@ -88,6 +98,21 @@ if grep -rIlE 'AKIA[0-9A-Z]{16}' "$TMP" 2>/dev/null | head -5 | grep -q .; then
   VAZOU=1
 else
   ok "nenhuma chave de acesso da AWS no conteúdo"
+fi
+
+# E o número da conta. Procura o valor EXATO que está fixado nesta máquina, em
+# vez de um padrão de doze dígitos: o padrão genérico acusaria hashes e marcas
+# de tempo, e um verificador que grita sem motivo deixa de ser lido.
+if [ -n "$CONTA_ESPERADA" ]; then
+  if grep -rIlF "$CONTA_ESPERADA" "$TMP" 2>/dev/null | head -5 | grep -q .; then
+    erro "VAZOU: o ID da conta AWS aparece no conteúdo:"
+    grep -rIlF "$CONTA_ESPERADA" "$TMP" 2>/dev/null | head -5
+    VAZOU=1
+  else
+    ok "o ID da conta AWS não aparece no conteúdo"
+  fi
+else
+  aviso "conta não fixada nesta máquina; varredura do ID pulada"
 fi
 rm -rf "$TMP"
 

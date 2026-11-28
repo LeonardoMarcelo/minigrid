@@ -105,7 +105,7 @@ O que tornaria o projeto um fracasso mesmo funcionando:
 
 | Item | Valor |
 |---|---|
-| Conta AWS | <ID da conta — fora do repositório, ver .conta-aws>, identidade `user/admin_live`, credencial local funcionando |
+| Conta AWS | <ID da conta — fora do repositório, ver .conta-aws>, identidade administrativa própria, credencial local funcionando |
 | Região | `us-east-1` (mais barata, tem Graviton, e é a já usada no `infra_devops`) |
 | GitHub | usuário `LeonardoMarcelo`, token com escopos `repo` e `workflow` |
 | Terraform local | 1.17.2 — a mesma versão que o CI vai fixar |
