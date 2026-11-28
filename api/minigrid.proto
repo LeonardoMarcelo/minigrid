@@ -1,0 +1,122 @@
+// ---------------------------------------------------------------------------
+// CONTRATO DO MINIGRID  (requisito B do enunciado)
+// ---------------------------------------------------------------------------
+// Esta é a interface que o middleware expõe à aplicação cliente. É o único
+// lugar onde o contrato é declarado: os stubs de cliente e de servidor são
+// gerados daqui por ./scripts/gerar-stubs.sh, e não são versionados.
+//
+// O empacotamento dos parâmetros é feito por Protocol Buffers: codificação
+// binária, campos identificados por número e não por nome, o que dá
+// compatibilidade para frente e para trás sem renegociar contrato. O
+// transporte é HTTP/2 sobre TCP, com várias chamadas multiplexadas em uma
+// conexão.
+//
+// Repare no que NÃO existe aqui: nenhuma operação que aceite ou devolva
+// endereço de trabalhador, e nenhuma que informe quantos trabalhadores
+// existem para efeito de decisão. `ListarTrabalhadores` existe apenas para o
+// painel de monitoramento — a aplicação não precisa dela para submeter nada.
+// ---------------------------------------------------------------------------
+
+syntax = "proto3";
+
+package minigrid;
+
+// Os cinco estados que o enunciado exige. Os nomes em minúsculas têm de bater
+// com o enum `Estado` de minigrid/tipos.py — há teste comparando os conjuntos.
+enum Estado {
+  RECEBIDA = 0;
+  EM_EXECUCAO = 1;
+  CONCLUIDA = 2;
+  MIGRADA = 3;
+  FALHOU = 4;
+}
+
+// ---------------------------------------------------------------------------
+// Mensagens
+// ---------------------------------------------------------------------------
+
+// A tarefa carrega o próprio código junto com os dados: é isso que caracteriza
+// a mobilidade fraca que o requisito E pede. `codigo` é fonte Python para o
+// runtime `python`, ou um .jar em base64 para o runtime `jvm`.
+message PedidoSubmissao {
+  string runtime = 1;           // python | jvm | legado
+  string afinidade = 2;         // qualquer | amd64 | arm64
+  string codigo = 3;
+  string ponto_de_entrada = 4;  // normalmente "executar"
+  string entrada_json = 5;      // parâmetros da tarefa, serializados
+}
+
+// A resposta da submissão é só o identificador. A operação é assíncrona: o
+// coordenador publica na fila e responde, sem esperar execução.
+message RespostaSubmissao {
+  string id_tarefa = 1;
+}
+
+message Identificador {
+  string id_tarefa = 1;
+}
+
+message EstadoTarefa {
+  string id_tarefa = 1;
+  Estado estado = 2;
+  // Fração concluída, para exibição. O checkpoint guarda progresso como string
+  // decimal, por neutralidade de arquitetura; aqui é double de propósito,
+  // porque este campo existe para ser mostrado, não para atravessar migração.
+  double progresso = 3;
+  string trabalhador = 4;
+  string arquitetura = 5;  // x86_64 | aarch64 — a prova de heterogeneidade
+  string detalhe = 6;
+}
+
+message ResultadoTarefa {
+  string id_tarefa = 1;
+  bytes conteudo = 2;         // resultado binário (imagem convertida, arquivo)
+  string tipo_conteudo = 3;   // tipo MIME do conteúdo
+  string resultado_json = 4;  // resultado estruturado, quando não é binário
+}
+
+message EventoTarefa {
+  string id_tarefa = 1;
+  Estado estado = 2;
+  string instante = 3;
+  double progresso = 4;
+  string trabalhador = 5;
+  string arquitetura = 6;
+  string detalhe = 7;
+}
+
+message Vazio {}
+
+message Trabalhador {
+  string id = 1;
+  string arquitetura = 2;
+  string ambiente = 3;         // conteiner | jvm
+  repeated string runtimes = 4;
+  string situacao = 5;         // passing | warning | critical, vindo do Consul
+}
+
+message ListaTrabalhadores {
+  repeated Trabalhador trabalhadores = 1;
+}
+
+// ---------------------------------------------------------------------------
+// Serviço
+// ---------------------------------------------------------------------------
+
+service MiniGrid {
+  // Assíncrona: publica na fila durável e devolve o identificador na hora.
+  rpc Submeter(PedidoSubmissao) returns (RespostaSubmissao);
+
+  // Síncronas: consulta pontual de estado e recuperação do resultado.
+  rpc ConsultarEstado(Identificador) returns (EstadoTarefa);
+  rpc ObterResultado(Identificador) returns (ResultadoTarefa);
+
+  // A notificação que o requisito B exige. O servidor empurra cada mudança de
+  // estado e encerra o fluxo ao chegar a um estado terminal — o cliente não
+  // precisa consultar em laço nem cancelar a assinatura.
+  rpc Acompanhar(Identificador) returns (stream EventoTarefa);
+
+  // Só para o painel de monitoramento. A aplicação não usa isto para decidir
+  // nada: se usasse, a transparência de localização estaria quebrada.
+  rpc ListarTrabalhadores(Vazio) returns (ListaTrabalhadores);
+}
