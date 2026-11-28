@@ -79,6 +79,20 @@ jobs:
       - run: uv pip install -e ".[dev]"
       - run: ./scripts/gerar-stubs.sh
 
+      # A suíte Python roda a suíte Java por dentro (test_jvm_integracao), para
+      # que um lado não passe enquanto o outro está quebrado: os dois
+      # compartilham o formato de checkpoint, e divergência silenciosa entre
+      # eles é o que arruinaria a migração entre runtimes. Sem JDK aqui o teste
+      # seria PULADO, e a verificação cruzada não aconteceria.
+      #
+      # Efeito colateral bem-vindo: como este job roda nas duas arquiteturas, a
+      # suíte Java passa a ser verificada em aarch64 também — e a JVM como
+      # máquina virtual de processo é justamente o requisito G.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
       - name: Testes
         env:
           CONSUL_TESTE: localhost:8500
