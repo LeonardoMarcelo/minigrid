@@ -1,0 +1,42 @@
+name: Desligar
+
+# O freio de mão do crédito. Sem aprovação, sem confirmação, sem cerimônia:
+# desligar nunca deve ser difícil, porque a dificuldade é o que faz uma
+# instância passar o fim de semana ligada.
+on:
+  workflow_dispatch:
+  schedule:
+    # Todo dia às 03:00 UTC (meia-noite em Brasília). Rede de segurança para
+    # o caso de alguém esquecer — e é o anti-objetivo número um do projeto.
+    - cron: "0 3 * * *"
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  desligar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - name: Parar as instâncias do MiniGrid
+        run: |
+          ids=$(aws ec2 describe-instances \
+            --filters "Name=tag:Project,Values=minigrid" \
+                      "Name=instance-state-name,Values=running" \
+            --query 'Reservations[].Instances[].InstanceId' --output text)
+          if [ -z "$ids" ]; then
+            echo "nenhuma instância ligada. Nada a fazer."
+            exit 0
+          fi
+          echo "parando: $ids"
+          # `stop`, não `terminate`: o disco e o estado do Consul sobrevivem,
+          # e religar leva um minuto em vez de um bootstrap inteiro.
+          aws ec2 stop-instances --instance-ids $ids
+          aws ec2 wait instance-stopped --instance-ids $ids
+          echo "paradas. Economia: ~US\$ 0,068/h"
+          echo "Resta apenas o custo do disco: ~US\$ 3,20/mês pelos 2 volumes."

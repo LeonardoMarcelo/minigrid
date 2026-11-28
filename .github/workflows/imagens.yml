@@ -1,0 +1,87 @@
+name: Imagens
+
+# Publica as imagens multi-arquitetura no ECR. É este workflow que torna o
+# requisito D prático: uma construção serve a EC2 x86 e a EC2 Graviton, e
+# nenhuma das duas precisa compilar nada.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "minigrid/**"
+      - "api/**"
+      - "docker/**"
+      - "pyproject.toml"
+      - ".github/workflows/imagens.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  # Necessário para o GitHub emitir o token OIDC. Sem isto o
+  # configure-aws-credentials falha com "Credentials could not be loaded".
+  id-token: write
+
+env:
+  AWS_REGION: us-east-1
+
+jobs:
+  publicar:
+    name: Construir e publicar
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          # OIDC: o GitHub emite um token de curta duração e a AWS o troca por
+          # credencial temporária. NENHUMA chave estática neste repositório,
+          # que é público.
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Imagem base (coordenador, painel, cliente)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.base
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ steps.ecr.outputs.registry }}/minigrid-base:${{ github.sha }}
+            ${{ steps.ecr.outputs.registry }}/minigrid-base:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Imagem do trabalhador (base + ImageMagick)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.trabalhador
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: |
+            BASE=${{ steps.ecr.outputs.registry }}/minigrid-base:${{ github.sha }}
+          tags: |
+            ${{ steps.ecr.outputs.registry }}/minigrid-trabalhador:${{ github.sha }}
+            ${{ steps.ecr.outputs.registry }}/minigrid-trabalhador:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Conferir que o manifesto tem as DUAS arquiteturas
+        # Sem esta verificação, um build que silenciosamente produzisse só
+        # amd64 passaria, e a EC2 Graviton falharia ao puxar — longe daqui,
+        # com erro que não aponta para a causa.
+        run: |
+          for imagem in minigrid-base minigrid-trabalhador; do
+            archs=$(docker manifest inspect \
+              "${{ steps.ecr.outputs.registry }}/$imagem:${{ github.sha }}" \
+              | jq -r '.manifests[].platform.architecture' | sort -u | tr '\n' ' ')
+            echo "$imagem: $archs"
+            echo "$archs" | grep -q amd64 || { echo "falta amd64"; exit 1; }
+            echo "$archs" | grep -q arm64 || { echo "falta arm64"; exit 1; }
+          done

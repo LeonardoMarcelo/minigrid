@@ -1,0 +1,102 @@
+name: Implantar
+
+# Entrega por SSM Run Command: sem SSH, sem par de chaves, sem porta 22
+# aberta. O runner assume a role por OIDC e manda o comando; a instância o
+# executa pelo agente do SSM.
+on:
+  workflow_run:
+    workflows: ["Imagens"]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  AWS_REGION: us-east-1
+
+jobs:
+  implantar:
+    name: Atualizar as duas instâncias
+    # Não implanta se a construção das imagens falhou: puxar `latest` de um
+    # build quebrado substituiria um sistema funcionando por um que não sobe.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Descobrir as instâncias por TAG
+        id: alvos
+        # Por tag, e não por ID em secret: o ID muda a cada recriação, e um
+        # secret desatualizado faria a implantação apontar para o nada em
+        # silêncio.
+        run: |
+          nucleo=$(aws ec2 describe-instances \
+            --filters "Name=tag:Papel,Values=nucleo" \
+                      "Name=instance-state-name,Values=running" \
+            --query 'Reservations[].Instances[].InstanceId' --output text)
+          arm=$(aws ec2 describe-instances \
+            --filters "Name=tag:Papel,Values=trabalhador-arm" \
+                      "Name=instance-state-name,Values=running" \
+            --query 'Reservations[].Instances[].InstanceId' --output text)
+          echo "nucleo=$nucleo" >> "$GITHUB_OUTPUT"
+          echo "arm=$arm" >> "$GITHUB_OUTPUT"
+          if [ -z "$nucleo" ] && [ -z "$arm" ]; then
+            echo "::warning::nenhuma instância ligada; nada a implantar."
+            echo "vazio=sim" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Atualizar o núcleo
+        if: steps.alvos.outputs.nucleo != '' && steps.alvos.outputs.vazio != 'sim'
+        run: |
+          id=$(aws ssm send-command \
+            --instance-ids ${{ steps.alvos.outputs.nucleo }} \
+            --document-name AWS-RunShellScript \
+            --comment "MiniGrid: atualizar nucleo" \
+            --parameters 'commands=[
+              "cd /opt/minigrid",
+              "git pull --ff-only",
+              "aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin $(aws sts get-caller-identity --query Account --output text).dkr.ecr.us-east-1.amazonaws.com",
+              "docker compose pull || true",
+              "docker compose up -d",
+              "docker compose ps"
+            ]' --query 'Command.CommandId' --output text)
+          aws ssm wait command-executed --command-id "$id" \
+            --instance-id ${{ steps.alvos.outputs.nucleo }} || true
+          aws ssm get-command-invocation --command-id "$id" \
+            --instance-id ${{ steps.alvos.outputs.nucleo }} \
+            --query '{situacao:Status,saida:StandardOutputContent,erro:StandardErrorContent}'
+          situacao=$(aws ssm get-command-invocation --command-id "$id" \
+            --instance-id ${{ steps.alvos.outputs.nucleo }} \
+            --query Status --output text)
+          test "$situacao" = "Success" || { echo "::error::SSM retornou $situacao"; exit 1; }
+
+      - name: Atualizar o nó Graviton
+        if: steps.alvos.outputs.arm != '' && steps.alvos.outputs.vazio != 'sim'
+        run: |
+          id=$(aws ssm send-command \
+            --instance-ids ${{ steps.alvos.outputs.arm }} \
+            --document-name AWS-RunShellScript \
+            --comment "MiniGrid: atualizar no ARM" \
+            --parameters 'commands=[
+              "cd /opt/minigrid",
+              "git pull --ff-only",
+              "aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin $(aws sts get-caller-identity --query Account --output text).dkr.ecr.us-east-1.amazonaws.com",
+              "docker compose --profile arm pull || true",
+              "docker compose --profile arm up -d",
+              "uname -m",
+              "docker compose --profile arm ps"
+            ]' --query 'Command.CommandId' --output text)
+          aws ssm wait command-executed --command-id "$id" \
+            --instance-id ${{ steps.alvos.outputs.arm }} || true
+          aws ssm get-command-invocation --command-id "$id" \
+            --instance-id ${{ steps.alvos.outputs.arm }} \
+            --query '{situacao:Status,saida:StandardOutputContent}'

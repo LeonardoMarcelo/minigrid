@@ -1,0 +1,145 @@
+name: Validar
+
+# Roda em pull request e em push para main. Não toca a AWS: nada aqui precisa
+# de credencial, e isso é deliberado — a validação tem de poder rodar em fork,
+# e um PR nunca deve ter acesso à conta.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  qualidade:
+    name: Lint e formatação
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv venv --python 3.12
+      - run: uv pip install ruff
+      - run: .venv/bin/ruff check .
+      - run: .venv/bin/ruff format --check .
+
+  testes:
+    name: Testes Python (${{ matrix.plataforma }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # A matriz de PLATAFORMA é o que faz o teste de checkpoint cruzado do
+        # requisito E valer de verdade. Sem ela, "o checkpoint atravessa
+        # arquiteturas" seria uma afirmação não verificada.
+        plataforma: [linux/amd64, linux/arm64]
+
+    services:
+      consul:
+        image: hashicorp/consul:1.19
+        ports: ["8500:8500"]
+      rabbitmq:
+        image: rabbitmq:3.13-management
+        env:
+          RABBITMQ_DEFAULT_USER: minigrid
+          RABBITMQ_DEFAULT_PASS: minigrid
+        ports: ["5672:5672", "15672:15672"]
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q ping"
+          --health-interval 10s --health-timeout 10s --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # binfmt para o Docker poder rodar contêineres da outra arquitetura: é
+      # disto que o teste de checkpoint cruzado depende.
+      - uses: docker/setup-qemu-action@v3
+
+      - name: Subir o armazém de blobs
+        run: |
+          docker run -d --name armazem -p 9000:9000 rclone/rclone:latest \
+            serve s3 /dados --addr :9000 \
+            --auth-key minigrid,1f0c7a94e3b58d26c4a9f7e03b1d68ab --force-path-style
+          for i in $(seq 1 30); do
+            curl -s -o /dev/null http://localhost:9000/ && break || sleep 2
+          done
+
+      - uses: astral-sh/setup-uv@v5
+      - run: uv venv --python 3.12
+      - run: uv pip install -e ".[dev]"
+      - run: ./scripts/gerar-stubs.sh
+
+      - name: Testes
+        env:
+          CONSUL_TESTE: localhost:8500
+          RABBITMQ_TESTE: amqp://minigrid:minigrid@localhost:5672/
+          S3_ENDPOINT_TESTE: http://localhost:9000
+          S3_ACCESS_KEY: minigrid
+          S3_SECRET_KEY: 1f0c7a94e3b58d26c4a9f7e03b1d68ab
+          PLATAFORMA_TESTE: ${{ matrix.plataforma }}
+        run: .venv/bin/python -m pytest tests/ -q --timeout 180
+
+  java:
+    name: Testes do trabalhador JVM
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - run: mvn -B -q test
+        working-directory: worker-jvm
+
+  terraform:
+    name: Terraform fmt e validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.17.2
+      - run: terraform fmt -check -recursive
+        working-directory: terraform
+      # `-backend=false`: validar não precisa de state nem de credencial.
+      - run: terraform init -backend=false
+        working-directory: terraform/environments/demo
+      - run: terraform validate
+        working-directory: terraform/environments/demo
+
+  imagens:
+    name: Construir imagens sem publicar
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      # Constrói para as DUAS arquiteturas sem `--push`: prova que a imagem
+      # compila em arm64 antes de o apply na AWS depender disso.
+      - name: Base (amd64 e arm64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.base
+          platforms: linux/amd64,linux/arm64
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  compose:
+    name: docker-compose.yml válido e único
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Um único arquivo de compose (requisito G)
+        run: |
+          quantos=$(ls docker-compose*.y*ml 2>/dev/null | wc -l)
+          test "$quantos" -eq 1 || { echo "esperado 1 compose, achados $quantos"; exit 1; }
+      - name: Sintaxe e profiles
+        run: |
+          cp .env.exemplo .env
+          docker compose config --quiet
+          docker compose config --profiles | sort | tr '\n' ' '

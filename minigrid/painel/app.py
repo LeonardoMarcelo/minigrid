@@ -21,6 +21,7 @@ import json
 import logging
 import os
 import pathlib
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.responses import FileResponse
@@ -36,8 +37,6 @@ registrador = logging.getLogger("minigrid.painel")
 ESTATICO = pathlib.Path(__file__).parent / "estatico"
 PREFIXO_TAREFAS = "minigrid/tarefas/"
 
-app = FastAPI(title="MiniGrid — painel")
-
 _estado: dict = {"conexao": None, "canal": None, "fila": None, "chamadas": RegistroChamadas()}
 
 
@@ -45,8 +44,31 @@ def _consul() -> ClienteConsul:
     return ClienteConsul(os.environ.get("CONSUL", "localhost:8500"))
 
 
-@app.on_event("startup")
-async def ao_subir() -> None:
+@asynccontextmanager
+async def ciclo_de_vida(_app: FastAPI):
+    """Liga a assinatura ao subir e a desliga ao descer.
+
+    `lifespan` e não os antigos `on_event`, que estão depreciados no FastAPI.
+    A diferença que importa aqui: com um gerenciador de contexto, o
+    encerramento acontece mesmo quando a subida falhou no meio — e o que está
+    sendo aberto é uma conexão AMQP com thread de IOLoop própria, que
+    sobreviveria ao processo se ninguém a fechasse.
+    """
+    await _assinar_eventos()
+    try:
+        yield
+    finally:
+        for chave in ("canal", "conexao"):
+            alvo = _estado.get(chave)
+            if alvo is not None:
+                with contextlib.suppress(Exception):
+                    alvo.close()
+
+
+app = FastAPI(title="MiniGrid — painel", lifespan=ciclo_de_vida)
+
+
+async def _assinar_eventos() -> None:
     laco = asyncio.get_running_loop()
     fila: asyncio.Queue = asyncio.Queue(maxsize=1000)
     _estado["fila"] = fila
@@ -74,15 +96,6 @@ def _enfileirar(fila: asyncio.Queue, evento) -> None:
         with contextlib.suppress(asyncio.QueueEmpty):
             fila.get_nowait()
     fila.put_nowait(evento)
-
-
-@app.on_event("shutdown")
-async def ao_descer() -> None:
-    for chave in ("canal", "conexao"):
-        alvo = _estado.get(chave)
-        if alvo is not None:
-            with contextlib.suppress(Exception):
-                alvo.close()
 
 
 @app.get("/saude")
