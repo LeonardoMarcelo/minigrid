@@ -24,6 +24,18 @@ SUBPASTA_SAIDA = "saida"
 
 def executar(entrada: dict, estado: dict | None, salvar) -> dict:
     arquivos = list(entrada.get("arquivos", []))
+
+    # `pasta` vem de dois lugares, e os dois são legítimos:
+    #
+    #   - informada diretamente, quando as imagens já estão no nó (teste, uso
+    #     local);
+    #   - preenchida pelo TRABALHADOR, que a criou ao rebaixar a entrada do
+    #     armazém por URI. É este o caminho de produção, e é ele que permite
+    #     a tarefa migrar entre hosts: o nó de destino não herda arquivo
+    #     nenhum, ele baixa de novo.
+    #
+    # A tarefa não conhece o armazém, de propósito: ela recebe um caminho
+    # local e trabalha. Quem resolve a origem é o middleware.
     pasta = pathlib.Path(entrada["pasta"])
     redimensionar = entrada.get("redimensionar", "50%")
 

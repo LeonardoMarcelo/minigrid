@@ -177,3 +177,50 @@ def test_a_pagina_nao_monta_tabela_por_concatenacao_de_html():
     pagina = pathlib.Path("minigrid/painel/estatico/index.html").read_text(encoding="utf-8")
     assert "innerHTML" not in pagina
     assert "textContent" in pagina
+
+
+def test_as_chamadas_do_coordenador_chegam_ao_painel(cliente_web, canal):
+    """O painel é OUTRO processo: sem publicação, a aba ficaria sempre vazia.
+
+    Este teste existe porque a lacuna era silenciosa — o endpoint respondia
+    200 com lista vazia, e nada no sistema indicava que o requisito A tinha
+    perdido a sua demonstração visual.
+    """
+    from conftest import esperar_ate
+    from minigrid.middleware import mensageria
+    from minigrid.middleware.interceptadores import RegistroChamada
+
+    mensageria.publicar_chamada(
+        canal,
+        RegistroChamada(
+            metodo="/minigrid.MiniGrid/Submeter",
+            origem="ipv4:10.0.1.7:52314",
+            instante="2026-11-28T20:00:00Z",
+            duracao_ms=7.25,
+            codigo="OK",
+            id_tarefa=None,
+        ),
+    )
+    assert esperar_ate(
+        lambda: any(
+            c.get("origem") == "ipv4:10.0.1.7:52314"
+            for c in cliente_web.get("/api/chamadas").json()
+        ),
+        limite_s=10,
+    )
+
+
+def test_o_gancho_de_publicacao_nao_derruba_a_chamada_que_mede():
+    """Métrica que falha não pode quebrar o sistema que ela observa."""
+    from minigrid.middleware.interceptadores import RegistroChamada, RegistroChamadas
+
+    def explode(_registro):
+        raise RuntimeError("broker fora do ar")
+
+    registro = RegistroChamadas(ao_registrar=explode)
+    registro.adicionar(
+        RegistroChamada(
+            metodo="/x/Y", origem="o", instante="i", duracao_ms=1.0, codigo="OK", id_tarefa=None
+        )
+    )
+    assert len(registro.ultimas()) == 1

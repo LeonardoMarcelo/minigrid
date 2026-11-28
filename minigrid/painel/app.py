@@ -21,6 +21,7 @@ import json
 import logging
 import os
 import pathlib
+from collections import deque
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -37,7 +38,15 @@ registrador = logging.getLogger("minigrid.painel")
 ESTATICO = pathlib.Path(__file__).parent / "estatico"
 PREFIXO_TAREFAS = "minigrid/tarefas/"
 
-_estado: dict = {"conexao": None, "canal": None, "fila": None, "chamadas": RegistroChamadas()}
+# `chamadas_recebidas` é uma fila circular: o painel fica aberto por horas
+# durante a demonstração e uma lista que cresce sem fim viraria vazamento.
+_estado: dict = {
+    "conexao": None,
+    "canal": None,
+    "fila": None,
+    "chamadas": RegistroChamadas(),
+    "chamadas_recebidas": deque(maxlen=200),
+}
 
 
 def _consul() -> ClienteConsul:
@@ -85,6 +94,12 @@ async def _assinar_eventos() -> None:
             laco.call_soon_threadsafe(_enfileirar, fila, evento)
 
     mensageria.assinar_eventos(canal, "tarefa.#", ao_receber)
+
+    # As chamadas interceptadas vêm pela mesma exchange, de outro processo.
+    def ao_receber_chamada(registro: dict) -> None:
+        _estado["chamadas_recebidas"].append(registro)
+
+    mensageria.assinar_chamadas(canal, ao_receber_chamada)
     _estado["conexao"], _estado["canal"] = conexao, canal
     registrador.info("painel assinando tarefa.# em %s", url)
 
@@ -178,10 +193,16 @@ async def catalogo() -> list[dict]:
 
 @app.get("/api/chamadas")
 async def chamadas() -> list[dict]:
-    """O que o interceptador capturou: método, origem e tempo de resposta."""
+    """O que o interceptador capturou: método, origem e tempo de resposta.
+
+    Vem do COORDENADOR, por assinatura — o painel é outro processo e não tem
+    como enxergar a memória dele. É o requisito C servindo ao requisito A.
+    """
     from dataclasses import asdict
 
-    return [asdict(c) for c in reversed(_estado["chamadas"].ultimas(100))]
+    recebidas = list(reversed(_estado["chamadas_recebidas"]))
+    locais = [asdict(c) for c in reversed(_estado["chamadas"].ultimas(100))]
+    return (recebidas + locais)[:100]
 
 
 @app.get("/eventos")

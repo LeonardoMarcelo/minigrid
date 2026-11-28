@@ -24,8 +24,11 @@ restrições apontam para o mesmo desenho.
 """
 
 import logging
+import pathlib
 import queue
+import tempfile
 import threading
+from dataclasses import replace
 
 from minigrid.middleware import mensageria
 from minigrid.middleware.blobs import ArmazemBlobs
@@ -134,6 +137,40 @@ class Trabalhador:
 
         return salvar
 
+    def _resolver_entrada(self, descritor: DescritorTarefa) -> dict:
+        """Materializa a entrada da tarefa, baixando do armazém se preciso.
+
+        Entrada pequena viaja na própria mensagem. Entrada GRANDE — uma imagem,
+        um lote — viaja por referência: o descritor traz `{"uri": "s3://..."}`
+        e quem executa baixa o conteúdo.
+
+        É aqui que o requisito E encosta no concreto. O trabalhador que assume
+        uma tarefa MIGRADA não herda arquivo nenhum do anterior: ele rebaixa a
+        entrada por esta URI, no seu próprio diretório. Sem este caminho, a
+        afirmação de que "os dados de entrada são reestabelecidos no destino"
+        seria só uma frase no relatório.
+        """
+        entrada = dict(descritor.entrada)
+        uri = entrada.get("uri")
+        if not uri:
+            return entrada
+
+        conteudo = self._armazem.ler(uri)
+        destino = pathlib.Path(tempfile.mkdtemp(prefix=f"minigrid-entrada-{descritor.id_tarefa}-"))
+        arquivo = destino / entrada.get("nome_arquivo", "entrada.bin")
+        arquivo.write_bytes(conteudo)
+
+        entrada["caminho_local"] = str(arquivo)
+        entrada["pasta"] = str(destino)
+        registrador.info(
+            "tarefa %s: %d bytes rebaixados de %s para %s",
+            descritor.id_tarefa,
+            len(conteudo),
+            uri,
+            arquivo,
+        )
+        return entrada
+
     def _executar(self, descritor: DescritorTarefa, confirmacao) -> None:
         id_tarefa = descritor.id_tarefa
         self._em_andamento = (descritor, confirmacao)
@@ -154,6 +191,10 @@ class Trabalhador:
         self._publicar(id_tarefa, Estado.EM_EXECUCAO, progresso=self._ultimo_progresso)
 
         try:
+            # A entrada pode ser uma referência ao armazém; materializar antes
+            # de executar é o que torna a tarefa independente de quem a rodou
+            # da última vez.
+            descritor = replace(descritor, entrada=self._resolver_entrada(descritor))
             resultado = self._executor(
                 descritor,
                 checkpoint.estado if checkpoint else None,

@@ -122,3 +122,33 @@ def test_checkpoint_do_converter_lote_e_neutro(tmp_path):
     criar_png(tmp_path, 60, 60, "a.png")
     _, estado = rodar_um_bloco(converter_lote, {"arquivos": ["a.png"], "pasta": str(tmp_path)})
     validar_neutro(estado)
+
+
+def test_converter_lote_recebe_a_pasta_que_o_trabalhador_rebaixou(tmp_path, armazem):
+    """O caminho de produção: imagem no armazém, convertida em qualquer nó.
+
+    A tarefa não conhece o armazém — ela recebe `pasta` e trabalha. Quem
+    baixa é o trabalhador, e é por isso que o lote pode migrar entre hosts
+    que não compartilham disco.
+    """
+    if not SERVICO_IMAGEM_CONVERT.disponivel():
+        pytest.skip("ImageMagick ausente")
+    from conftest import rodar_completo
+    from minigrid.tarefas_exemplo import converter_lote
+
+    origem = criar_png(tmp_path, 100, 100, "foto.png")
+    uri = armazem.gravar("entradas/foto.png", origem.read_bytes(), "image/png")
+    assert uri.startswith("s3://")
+
+    # Simula o que `_resolver_entrada` do trabalhador faz: materializa o blob
+    # num diretório local e entrega o caminho à tarefa.
+    local = tmp_path / "rebaixado"
+    local.mkdir()
+    (local / "foto.png").write_bytes(armazem.ler(uri))
+
+    resultado = rodar_completo(
+        converter_lote,
+        {"arquivos": ["foto.png"], "pasta": str(local), "redimensionar": "25x25"},
+    )
+    assert resultado["convertidos"] == 1
+    assert dimensoes(local / "saida" / "foto.png") == (25, 25)

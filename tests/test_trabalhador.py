@@ -286,3 +286,36 @@ def test_detector_de_sobrecarga_usa_as_cpus_do_cgroup():
     d.forcar(True)
     assert d.sobrecarregado()
     d.forcar(False)
+
+
+# --- entrada vinda do armazém de blobs (requisito E) ---------------------
+
+
+def test_entrada_grande_e_rebaixada_do_armazem(sistema):
+    """O descritor traz uma REFERÊNCIA; o trabalhador materializa o conteúdo.
+
+    É o caminho que torna verdadeira a afirmação do relatório de que os dados
+    de entrada são reestabelecidos no destino: o nó que assume uma tarefa
+    migrada não herda arquivo nenhum, ele rebaixa por esta URI.
+    """
+    uri = sistema.armazem.gravar("entradas/t-grande", b"conteudo-de-entrada", "text/plain")
+
+    codigo = (
+        "def executar(entrada, estado, salvar):\n"
+        "    with open(entrada['caminho_local'], 'rb') as f:\n"
+        "        return {'lido': f.read().decode()}"
+    )
+    sistema.submeter(
+        descritor("t-entrada", codigo=codigo, entrada={"uri": uri, "nome_arquivo": "dados.txt"})
+    )
+    assert esperar_ate(lambda: Estado.CONCLUIDA in sistema.estados_de("t-entrada"), limite_s=20)
+    resultado = sistema.armazem.ler("s3://minigrid/resultados/t-entrada")
+    assert b"conteudo-de-entrada" in resultado
+
+
+def test_entrada_sem_uri_continua_viajando_na_mensagem(sistema):
+    """Entrada pequena não paga a ida ao armazém."""
+    codigo = "def executar(entrada, estado, salvar):\n    return {'x': entrada['x'] * 2}"
+    sistema.submeter(descritor("t-inline", codigo=codigo, entrada={"x": 21}))
+    assert esperar_ate(lambda: Estado.CONCLUIDA in sistema.estados_de("t-inline"), limite_s=20)
+    assert b"42" in sistema.armazem.ler("s3://minigrid/resultados/t-inline")

@@ -25,15 +25,24 @@ jobs:
       - run: .venv/bin/ruff format --check .
 
   testes:
-    name: Testes Python (${{ matrix.plataforma }})
-    runs-on: ubuntu-latest
+    name: Testes Python (${{ matrix.arquitetura }})
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
-        # A matriz de PLATAFORMA é o que faz o teste de checkpoint cruzado do
-        # requisito E valer de verdade. Sem ela, "o checkpoint atravessa
-        # arquiteturas" seria uma afirmação não verificada.
-        plataforma: [linux/amd64, linux/arm64]
+        # Matriz de RUNNER, não de rótulo. A primeira versão disto passava
+        # `linux/amd64` e `linux/arm64` como variável de ambiente e rodava os
+        # dois jobs no MESMO runner x86 — nada lia a variável, e o painel do
+        # GitHub exibia dois check verdes que provavam a mesma coisa.
+        #
+        # Agora a suíte roda de fato em x86_64 e em aarch64 NATIVO: o
+        # `ubuntu-24.04-arm` é gratuito em repositório público. É o requisito
+        # D verificado pelo próprio CI, a cada commit.
+        include:
+          - runner: ubuntu-latest
+            arquitetura: x86_64
+          - runner: ubuntu-24.04-arm
+            arquitetura: aarch64
 
     services:
       consul:
@@ -77,8 +86,16 @@ jobs:
           S3_ENDPOINT_TESTE: http://localhost:9000
           S3_ACCESS_KEY: minigrid
           S3_SECRET_KEY: 1f0c7a94e3b58d26c4a9f7e03b1d68ab
-          PLATAFORMA_TESTE: ${{ matrix.plataforma }}
+        # UMA execução por job. Os testes de integração compartilham o mesmo
+        # Consul e RabbitMQ, e a limpeza que um faz entre testes destrói as
+        # sessões de outro rodando em paralelo. `pytest -n` quebraria aqui.
         run: .venv/bin/python -m pytest tests/ -q --timeout 180
+
+      - name: Confirmar em que arquitetura este job rodou
+        run: |
+          echo "runner: $(uname -m)  esperado: ${{ matrix.arquitetura }}"
+          test "$(uname -m)" = "${{ matrix.arquitetura }}" \
+            || { echo "::error::a matriz não entregou a arquitetura esperada"; exit 1; }
 
   java:
     name: Testes do trabalhador JVM
