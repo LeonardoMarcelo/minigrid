@@ -115,6 +115,59 @@ def repo(consul):
     return RepositorioCheckpoints(consul)
 
 
+class _Interrompe(Exception):
+    """Sinal interno: simula o trabalhador morrendo no meio de um bloco."""
+
+
+def rodar_completo(tarefa, entrada: dict):
+    """Roda a tarefa do começo ao fim, sem interrupção. O caso de referência."""
+    return tarefa.executar(entrada, None, lambda *_: None)
+
+
+def rodar_um_bloco(tarefa, entrada: dict, estado: dict | None = None):
+    """Roda até o primeiro checkpoint e para. Devolve `(resultado, estado_salvo)`.
+
+    `resultado` é `None` quando a tarefa não chegou ao fim, que é o caso
+    normal aqui — o que interessa é o estado que ela salvou.
+    """
+    capturado: dict = {}
+
+    def salvar(estado_novo, _progresso):
+        capturado["estado"] = estado_novo
+        raise _Interrompe
+
+    try:
+        resultado = tarefa.executar(entrada, estado, salvar)
+    except _Interrompe:
+        resultado = None
+    return resultado, capturado.get("estado")
+
+
+def rodar_com_interrupcao(tarefa, entrada: dict, interromper_no_bloco: int = 2):
+    """Roda, interrompe no bloco N, e RETOMA do checkpoint em uma chamada nova.
+
+    Chamada nova e não continuação: é assim que a migração acontece de verdade.
+    O trabalhador de destino não herda nada do anterior além do checkpoint, e
+    este ajudante reproduz exatamente essa condição.
+    """
+    capturado: dict = {}
+    salvos = {"n": 0}
+
+    def salvar(estado_novo, _progresso):
+        capturado["estado"] = estado_novo
+        salvos["n"] += 1
+        if salvos["n"] >= interromper_no_bloco:
+            raise _Interrompe
+
+    try:
+        return tarefa.executar(entrada, None, salvar)
+    except _Interrompe:
+        pass
+
+    assert capturado.get("estado") is not None, "a tarefa não salvou checkpoint nenhum"
+    return tarefa.executar(entrada, capturado["estado"], lambda *_: None)
+
+
 def descritor_qualquer(**sobrescritas):
     """Um `DescritorTarefa` válido e sem afinidade, para testes de mensageria."""
     from minigrid.tipos import Afinidade, DescritorTarefa, Runtime
