@@ -1,0 +1,59 @@
+name: Destruir
+
+# Apaga a infraestrutura inteira. Exige digitar a palavra `destruir` E a
+# aprovação do GitHub Environment: duas barreiras, porque isto é irreversível
+# e um clique errado custaria o bootstrap todo de novo.
+on:
+  workflow_dispatch:
+    inputs:
+      confirmacao:
+        description: 'Digite "destruir" para confirmar'
+        required: true
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  destruir:
+    runs-on: ubuntu-latest
+    environment: demo
+    steps:
+      - name: Conferir a confirmação
+        env:
+          CONFIRMACAO: ${{ github.event.inputs.confirmacao }}
+        run: |
+          test "$CONFIRMACAO" = "destruir" \
+            || { echo "::error::confirmação ausente ou incorreta"; exit 1; }
+
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.17.2
+
+      - name: Destroy
+        working-directory: terraform/environments/demo
+        env:
+          BUCKET: ${{ secrets.AWS_BUCKET_NAME }}
+          CHAVE: ${{ secrets.AWS_BUCKET_FILE }}
+        run: |
+          terraform init \
+            -backend-config="bucket=$BUCKET" \
+            -backend-config="key=$CHAVE" \
+            -backend-config="region=us-east-1"
+          terraform destroy -auto-approve -no-color
+
+      - name: Conferir que nada sobrou cobrando
+        run: |
+          sobrou=$(aws ec2 describe-instances \
+            --filters "Name=tag:Project,Values=minigrid" \
+                      "Name=instance-state-name,Values=running,pending,stopped" \
+            --query 'length(Reservations[].Instances[])' --output text)
+          echo "instâncias restantes: $sobrou"
+          test "$sobrou" = "0" || echo "::warning::ainda há $sobrou instância(s)"

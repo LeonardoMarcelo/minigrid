@@ -1,0 +1,79 @@
+# ---------------------------------------------------------------------------
+# IMAGEM BASE DO MINIGRID  (requisito D: contêiner com receita declarativa)
+# ---------------------------------------------------------------------------
+# Serve ao coordenador, ao painel e ao cliente. O trabalhador parte desta e
+# acrescenta o ImageMagick (ver Dockerfile.trabalhador).
+#
+# Multi-estágio por um motivo concreto, não por moda: o `grpcio` precisa de
+# compilador para instalar em algumas plataformas, e compilador na imagem
+# final seria dezenas de megabytes e superfície de ataque que não serve a
+# nada em tempo de execução.
+#
+# `python:3.12-slim` e não `alpine`: a musl do Alpine força o `grpcio` a
+# compilar do zero, e o build arm64 passaria de minutos a dezenas de minutos
+# no CI. Debian slim tem roda pré-compilada para as duas arquiteturas.
+#
+# A imagem é construída para linux/amd64 E linux/arm64 pelo mesmo Dockerfile,
+# sem nenhum condicional de plataforma — é isso que o requisito D chama de
+# execução em ambientes heterogêneos, e o que permite um `docker buildx` só
+# atender a EC2 x86 e a EC2 Graviton.
+# ---------------------------------------------------------------------------
+
+# --- estágio de construção -------------------------------------------------
+FROM python:3.12-slim AS construcao
+
+ENV PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends build-essential \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /construcao
+COPY pyproject.toml ./
+COPY minigrid/__init__.py minigrid/
+
+# Ambiente virtual em caminho próprio, copiado inteiro para o estágio final.
+RUN python -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+RUN pip install --no-cache-dir .
+
+# Os stubs gRPC são GERADOS, não versionados: o contrato é o .proto. Gerar
+# aqui garante que a imagem e o .proto nunca divergem.
+COPY api/ api/
+RUN python -m grpc_tools.protoc \
+        -I api --python_out=/saida --grpc_python_out=/saida --pyi_out=/saida \
+        api/minigrid.proto \
+    || (mkdir -p /saida && python -m grpc_tools.protoc \
+        -I api --python_out=/saida --grpc_python_out=/saida --pyi_out=/saida \
+        api/minigrid.proto)
+RUN sed -i 's/^import minigrid_pb2 as/from . import minigrid_pb2 as/' \
+        /saida/minigrid_pb2_grpc.py
+
+# --- estágio final ---------------------------------------------------------
+FROM python:3.12-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PATH="/opt/venv/bin:$PATH"
+
+# Usuário sem privilégio. O trabalhador executa código recebido pela rede, e
+# ainda que a fronteira de isolamento seja o contêiner com limites de cgroup,
+# rodar como root ali seria entregar o único grau de liberdade que ainda
+# restava.
+RUN useradd --create-home --shell /usr/sbin/nologin minigrid
+
+COPY --from=construcao /opt/venv /opt/venv
+
+WORKDIR /app
+COPY --chown=minigrid:minigrid minigrid/ minigrid/
+COPY --chown=minigrid:minigrid api/ api/
+COPY --from=construcao --chown=minigrid:minigrid /saida/ minigrid/api_gerada/
+RUN printf '"""Stubs gRPC gerados a partir de api/minigrid.proto."""\n' \
+        > minigrid/api_gerada/__init__.py \
+    && chown minigrid:minigrid minigrid/api_gerada/__init__.py
+
+USER minigrid
+
+# Sem CMD: cada serviço do docker-compose.yml declara o seu
+# (`python -m minigrid.coordenador`, `-m minigrid.trabalhador`, etc.).

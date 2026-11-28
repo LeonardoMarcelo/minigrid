@@ -1,0 +1,96 @@
+name: Infraestrutura
+
+# Plan em pull request, apply com aprovação manual. O apply exige o GitHub
+# Environment `demo`, que é onde se configura quem pode aprovar — porque este
+# workflow pode acender instâncias que consomem o crédito.
+on:
+  pull_request:
+    paths: ["terraform/**"]
+  workflow_dispatch:
+    inputs:
+      acao:
+        description: "plan = só planeja | apply = planeja e aplica"
+        type: choice
+        options: [plan, apply]
+        default: plan
+      criar_instancias:
+        description: "true ACENDE as duas EC2 (US$ 0,068/h). Desligue depois."
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: write
+  pull-requests: write
+
+env:
+  AWS_REGION: us-east-1
+  TF_VERSION: 1.17.2
+
+jobs:
+  terraform:
+    name: ${{ github.event.inputs.acao || 'plan' }}
+    runs-on: ubuntu-latest
+    # Environment só no apply: o plan não precisa de aprovação, e exigi-la
+    # tornaria o PR inútil.
+    environment: ${{ github.event.inputs.acao == 'apply' && 'demo' || '' }}
+    defaults:
+      run:
+        working-directory: terraform/environments/demo
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Init
+        run: |
+          terraform init \
+            -backend-config="bucket=$BUCKET" \
+            -backend-config="key=$CHAVE" \
+            -backend-config="region=$AWS_REGION"
+        env:
+          BUCKET: ${{ secrets.AWS_BUCKET_NAME }}
+          CHAVE: ${{ secrets.AWS_BUCKET_FILE }}
+
+      - name: Plan
+        id: plan
+        run: |
+          terraform plan -no-color -out=plano.tfplan \
+            -var="criar_instancias=$CRIAR" \
+            | tee plano.txt
+        env:
+          # Nenhum valor de `github.event.*` entra direto em `run:`: tudo
+          # passa por `env` e é lido como "$VAR", o que impede injeção de
+          # comando por título de PR ou nome de branch.
+          CRIAR: ${{ github.event.inputs.criar_instancias || 'false' }}
+
+      - name: Comentar o plano no PR
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const plano = fs.readFileSync(
+              'terraform/environments/demo/plano.txt', 'utf8').slice(0, 60000);
+            await github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: '### Plano do Terraform\n```hcl\n' + plano + '\n```',
+            });
+
+      - name: Apply
+        if: github.event.inputs.acao == 'apply'
+        run: terraform apply -auto-approve -no-color plano.tfplan
+
+      - name: Onde inspecionar
+        if: github.event.inputs.acao == 'apply'
+        run: terraform output -no-color || true

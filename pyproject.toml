@@ -1,0 +1,62 @@
+[project]
+name = "minigrid"
+version = "0.1.0"
+description = "MiniGrid — middleware para execução distribuída de tarefas"
+readme = "README.md"
+# Fixado em 3.12 para a máquina de desenvolvimento e a imagem python:3.12-slim
+# serem o mesmo interpretador. Divergência aqui vira "funciona local, falha no CI".
+requires-python = ">=3.12,<3.13"
+
+dependencies = [
+    # RPC cliente <-> coordenador (requisito B)
+    "grpcio>=1.68",
+    "grpcio-tools>=1.68",
+    "protobuf>=5.28",
+    # Mensageria com filas duráveis e publicação/assinatura (requisito C)
+    "pika>=1.3",
+    # Serviço de nomes e coordenação: API HTTP do Consul (requisito F).
+    # Cliente HTTP direto em vez de biblioteca de Consul porque a API é simples,
+    # e porque deixa o relatório poder classificar o fluxo honestamente como HTTP.
+    "requests>=2.32",
+    # Armazém de blobs compatível com S3 (MinIO)
+    "boto3>=1.35",
+    # Painel de monitoramento
+    "fastapi>=0.115",
+    "uvicorn>=0.32",
+    "sse-starlette>=2.1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3",
+    "pytest-timeout>=2.3",
+    "ruff>=0.8",
+]
+
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["minigrid*"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.isort]
+# `conftest` é do projeto, não de terceiros: os testes importam ajudantes dele
+# pelo nome simples, que é o que o modo de import do pytest resolve.
+known-first-party = ["minigrid", "conftest"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# A raiz entra no sys.path para `import minigrid` funcionar sem instalação
+# editável — um passo menos no onboarding do grupo.
+pythonpath = ["."]
+timeout = 60
+markers = [
+    "integracao: exige Consul, RabbitMQ ou MinIO rodando (docker compose up -d)",
+]

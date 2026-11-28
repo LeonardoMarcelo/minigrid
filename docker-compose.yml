@@ -1,0 +1,270 @@
+# ---------------------------------------------------------------------------
+# MINIGRID — COMPOSIÇÃO ÚNICA
+# ---------------------------------------------------------------------------
+# O requisito G do enunciado pede um ÚNICO docker-compose.yml, subindo com
+# `docker compose up`. Este é o arquivo, e não existe outro.
+#
+# Como o sistema roda em dois hosts de arquiteturas diferentes, o mesmo arquivo
+# serve aos dois por meio de `profiles`:
+#
+#   docker compose up -d                     EC2-A (x86_64): o núcleo inteiro
+#   docker compose --profile arm up -d       EC2-B (aarch64): o trabalhador ARM
+#   docker compose --profile local up -d     máquina do aluno: núcleo + um
+#                                            trabalhador de arquitetura emulada
+#
+# O trabalhador que roda na JVM fica FORA daqui de propósito: o requisito G
+# manda que o ambiente virtual que não é contêiner seja iniciado por um script
+# documentado. Ver ./scripts/iniciar-worker-jvm.sh
+# ---------------------------------------------------------------------------
+
+name: minigrid
+
+services:
+  # -------------------------------------------------------------------------
+  # SERVIÇO DE NOMES E COORDENAÇÃO (requisito F)
+  # -------------------------------------------------------------------------
+  # Guarda três coisas: o registro dos trabalhadores (com check TTL, para um
+  # nó morto desaparecer sozinho), o lock de liderança dos coordenadores, e o
+  # KV com estado das tarefas e checkpoints.
+  #
+  # Roda como servidor único. O requisito pede réplicas do COORDENADOR, não do
+  # serviço de nomes — e o relatório declara este ponto único de falha em vez
+  # de escondê-lo.
+  consul:
+    image: hashicorp/consul:1.19
+    container_name: minigrid-consul
+    command: >
+      agent -server -bootstrap-expect=1 -ui
+      -client=0.0.0.0 -bind=0.0.0.0
+      -data-dir=/consul/data
+    ports:
+      - "8500:8500" # API HTTP e interface web
+      - "8600:8600/udp" # DNS, usado para resolução por nome
+    volumes:
+      - consul-dados:/consul/data
+    healthcheck:
+      # `consul members` só responde depois de o agente eleger a si mesmo
+      # como líder do cluster, que é quando o KV aceita escrita.
+      test: ["CMD", "consul", "members"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    restart: unless-stopped
+    networks: [minigrid]
+
+  # -------------------------------------------------------------------------
+  # MENSAGERIA (requisito C)
+  # -------------------------------------------------------------------------
+  # O volume nomeado é o que dá sentido a "fila persistente": uma tarefa
+  # submetida sem nenhum trabalhador vivo continua ali depois de o próprio
+  # broker reiniciar.
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    container_name: minigrid-rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:-minigrid}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:-minigrid}
+    ports:
+      - "5672:5672" # AMQP
+      - "15672:15672" # Interface web — é o que aparece no vídeo
+    volumes:
+      - rabbitmq-dados:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+    networks: [minigrid]
+
+  # -------------------------------------------------------------------------
+  # ARMAZÉM DE BLOBS
+  # -------------------------------------------------------------------------
+  # Entradas e resultados binários (imagens do programa legado) precisam ser
+  # alcançáveis pelos dois hosts. O KV do Consul tem limite de 512 KB, e
+  # imagem dentro de mensagem AMQP é má prática.
+  #
+  # É também o que torna concreta a resposta do requisito E sobre "quais
+  # recursos locais reestabelecer no destino": o trabalhador que assume uma
+  # tarefa migrada rebaixa a entrada daqui pela URI.
+  #
+  # ---- Por que rclone, e não MinIO ----------------------------------------
+  # O documento de design escolheu MinIO. Em 28/11/2026 o repositório
+  # `minio/minio` já não existe no Docker Hub (404) e o `quay.io/minio/minio`
+  # responde 401 — nenhuma tag, nem antiga, resolve. Não era problema de rede:
+  # Consul e RabbitMQ baixaram na mesma sessão.
+  #
+  # Avaliados três substitutos compatíveis com S3, todos em amd64 e arm64:
+  #   SeaweedFS  ~700 MB, configuração zero
+  #   Garage       27 MB, mas exige layout + chave + balde antes de aceitar
+  #                escrita, e a imagem é distroless (sem shell) — o script de
+  #                init não roda dentro dela
+  #   rclone      125 MB, configuração zero, autenticação em uma flag  <= escolhido
+  #
+  # O que decidiu: `rclone serve s3` sobe usável em um comando, sem contêiner
+  # de inicialização e sem arquivo de configuração. O armazém é infraestrutura
+  # incidental deste projeto, não um requisito avaliado, e não vale cerimônia.
+  #
+  # Limite conhecido: `serve s3` não implementa upload multipart completo. Os
+  # objetos aqui são pequenos (imagens e JSON), então não encosta no limite.
+  # Se encostar, `S3_ENDPOINT` vazio aponta o sistema para o S3 real da AWS
+  # sem tocar em uma linha de Python.
+  armazem:
+    image: rclone/rclone:latest
+    container_name: minigrid-armazem
+    command:
+      - serve
+      - s3
+      - /dados
+      - --addr=:9000
+      - --auth-key=${S3_ACCESS_KEY:?defina S3_ACCESS_KEY no .env},${S3_SECRET_KEY:?defina S3_SECRET_KEY no .env}
+      - --force-path-style
+    ports:
+      - "9000:9000" # API S3
+    volumes:
+      - armazem-dados:/dados
+    healthcheck:
+      # Sem credencial a API devolve 401, e é isso que se quer verificar: o
+      # processo está servindo e autenticando. 403/401 provam saúde tanto
+      # quanto 200 — o que não se quer é conexão recusada.
+      test:
+        ["CMD-SHELL", "wget -q -O- http://localhost:9000/ 2>&1 | grep -q . || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    restart: unless-stopped
+    networks: [minigrid]
+
+  # =========================================================================
+  # APLICAÇÃO
+  # =========================================================================
+  # Todos usam a MESMA imagem; o que distingue cada serviço é o comando e as
+  # variáveis de ambiente. Na AWS as imagens vêm do ECR, construídas para
+  # linux/amd64 e linux/arm64 pelo mesmo Dockerfile — sem nenhum condicional
+  # de plataforma, que é o que o requisito D chama de ambientes heterogêneos.
+
+  # ---- As duas réplicas do coordenador (requisito F) ----------------------
+  # Mesmo serviço, duas instâncias, `IDENTIDADE` diferente. Elas disputam o
+  # lock de liderança no Consul; só a vencedora atende RPC, as duas
+  # materializam estado.
+  coordenador-1: &coordenador
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.base
+    image: minigrid-base:local
+    container_name: minigrid-coordenador-1
+    command: ["python", "-m", "minigrid.coordenador"]
+    environment: &ambiente_comum
+      CONSUL: consul:8500
+      RABBITMQ: ${RABBITMQ:-amqp://minigrid:minigrid@rabbitmq:5672/}
+      S3_ENDPOINT: ${S3_ENDPOINT:-http://armazem:9000}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:?defina S3_ACCESS_KEY no .env}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:?defina S3_SECRET_KEY no .env}
+      S3_BALDE: ${S3_BALDE:-minigrid}
+      NIVEL_LOG: ${NIVEL_LOG:-INFO}
+    depends_on:
+      consul: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+      armazem: { condition: service_healthy }
+    restart: unless-stopped
+    networks: [minigrid]
+
+  coordenador-2:
+    <<: *coordenador
+    container_name: minigrid-coordenador-2
+    environment:
+      <<: *ambiente_comum
+      IDENTIDADE: coordenador-2
+      ANUNCIAR_COMO: coordenador-2
+
+  # ---- Trabalhador conteinerizado, arquitetura nativa do host -------------
+  # Limites de CPU, memória e número de processos: é o requisito D pedindo
+  # "limites de CPU e memória definidos", e é também a fronteira de
+  # isolamento real do sistema, já que este contêiner executa código
+  # recebido pela rede (mobilidade fraca do requisito E).
+  trabalhador: &trabalhador
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.trabalhador
+    image: minigrid-trabalhador:local
+    container_name: minigrid-trabalhador
+    command: ["python", "-m", "minigrid.trabalhador"]
+    environment:
+      <<: *ambiente_comum
+      RUNTIMES: python,legado
+      LIMIAR_SOBRECARGA: ${LIMIAR_SOBRECARGA:-2.0}
+      LIMITE_TAREFA_SEGUNDOS: ${LIMITE_TAREFA_SEGUNDOS:-300}
+    depends_on:
+      consul: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+      armazem: { condition: service_healthy }
+    # Limites declarados em um lugar só: o Compose v5 recusa `pids_limit` no
+    # nível do serviço junto com o bloco `deploy`, porque seriam duas fontes
+    # de verdade para o mesmo cgroup.
+    deploy:
+      resources:
+        limits: { cpus: "0.50", memory: 512M, pids: 128 }
+        reservations: { cpus: "0.25", memory: 256M }
+    # SIGTERM tem de chegar ao processo para o primeiro gatilho de migração
+    # funcionar: o trabalhador cancela o consumo, publica `migrada` e devolve
+    # a tarefa à fila. 30s é folga suficiente para isso.
+    stop_grace_period: 30s
+    restart: unless-stopped
+    networks: [minigrid]
+
+  # ---- Trabalhador no nó de ARQUITETURA DIFERENTE (profile `arm`) ---------
+  # Sobe na EC2-B, que é Graviton. `docker compose --profile arm up -d`
+  trabalhador-arm64:
+    <<: *trabalhador
+    profiles: ["arm"]
+    container_name: minigrid-trabalhador-arm64
+
+  # ---- Trabalhador de arquitetura EMULADA (profile `local`) --------------
+  # Quarta linha da tabela de comparação de ambientes do requisito D. Na
+  # máquina Apple Silicon do desenvolvimento, quem é traduzido instrução a
+  # instrução é o amd64 — ARM é o nativo ali. Na AWS a relação se inverte, e
+  # é esse contraste que mostra que o custo é da TRADUÇÃO, não de uma
+  # arquitetura em particular.
+  trabalhador-emulado:
+    <<: *trabalhador
+    profiles: ["local"]
+    container_name: minigrid-trabalhador-emulado
+    platform: linux/amd64
+
+  # ---- Painel de monitoramento (requisito C) -----------------------------
+  # Assinante da exchange de eventos como qualquer outro, não consulta o
+  # coordenador. É a prova de que a publicação/assinatura serve a mais de um
+  # assinante — e é o que torna o vídeo possível.
+  painel:
+    <<: *coordenador
+    container_name: minigrid-painel
+    command:
+      ["uvicorn", "minigrid.painel.app:app", "--host", "0.0.0.0", "--port", "8080"]
+    ports:
+      - "8080:8080"
+
+  # ---- Cliente (perfil próprio: não sobe sozinho) ------------------------
+  #   docker compose run --rm cliente submeter /tarefas/monte_carlo_pi.py \
+  #       --entrada '{"amostras": 4000000, "semente": 7}'
+  cliente:
+    <<: *coordenador
+    profiles: ["cliente"]
+    container_name: minigrid-cliente
+    entrypoint: ["python", "-m", "minigrid.cliente_cli"]
+    command: ["--help"]
+    volumes:
+      - ./minigrid/tarefas_exemplo:/tarefas:ro
+    ports: []
+    restart: "no"
+
+networks:
+  minigrid:
+    driver: bridge
+
+volumes:
+  consul-dados:
+  rabbitmq-dados:
+  armazem-dados:

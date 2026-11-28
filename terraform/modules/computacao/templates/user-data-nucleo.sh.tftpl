@@ -1,0 +1,68 @@
+#!/bin/bash
+# ---------------------------------------------------------------------------
+# EC2-A — o núcleo do MiniGrid. Executado uma vez, na primeira subida.
+# ---------------------------------------------------------------------------
+# Ao fim disto, `docker compose up -d` já rodou e o sistema está no ar: Consul,
+# RabbitMQ, armazém, as duas réplicas do coordenador, um trabalhador x86_64 e
+# o painel. O requisito G cumprido sem ninguém digitar nada.
+# ---------------------------------------------------------------------------
+set -euxo pipefail
+exec > >(tee /var/log/minigrid-bootstrap.log) 2>&1
+
+echo "=== MiniGrid: bootstrap do núcleo ($(uname -m)) ==="
+
+dnf update -y
+dnf install -y docker git jq
+
+systemctl enable --now docker
+usermod -aG docker ec2-user
+
+# O plugin do compose não vem no pacote do Amazon Linux; a instalação é por
+# download direto, com a arquitetura resolvida em tempo de execução — o mesmo
+# script serve às duas instâncias.
+mkdir -p /usr/local/lib/docker/cli-plugins
+ARQ="$(uname -m)"
+curl -sSL "https://github.com/docker/compose/releases/latest/download/docker-compose-linux-$${ARQ}" \
+  -o /usr/local/lib/docker/cli-plugins/docker-compose
+chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+docker compose version
+
+git clone --depth 1 ${repositorio} /opt/minigrid
+cd /opt/minigrid
+
+# Credenciais de desenvolvimento, geradas na instância. Não vêm do repositório
+# (que é público) nem de secret: o armazém não é alcançável de fora do
+# Security Group, e credencial fixa em repo público seria pior.
+CHAVE="minigrid"
+SEGREDO="$(openssl rand -hex 16)"
+
+cat > .env <<ENV
+CONSUL=consul:8500
+RABBITMQ=amqp://minigrid:minigrid@rabbitmq:5672/
+RABBITMQ_DEFAULT_USER=minigrid
+RABBITMQ_DEFAULT_PASS=minigrid
+S3_ENDPOINT=http://armazem:9000
+S3_ACCESS_KEY=$${CHAVE}
+S3_SECRET_KEY=$${SEGREDO}
+S3_BALDE=minigrid
+NIVEL_LOG=INFO
+ENV
+chmod 600 .env
+
+# O segredo vai para o Parameter Store para a EC2-B poder lê-lo: as duas
+# precisam da MESMA credencial do armazém, e passá-la por user-data exigiria
+# que o Terraform a conhecesse — e ela acabaria no state.
+aws ssm put-parameter --region ${regiao} --name /minigrid/s3_secret_key \
+  --type SecureString --value "$${SEGREDO}" --overwrite
+
+aws ecr get-login-password --region ${regiao} \
+  | docker login --username AWS --password-stdin ${registro} || true
+
+# Constrói localmente se o ECR ainda estiver vazio — é o caso na primeira
+# subida, antes de o CI ter publicado. Assim a instância é útil desde o
+# primeiro `terraform apply`, sem esperar pipeline.
+docker compose build || true
+docker compose up -d
+
+echo "=== núcleo no ar ==="
+docker compose ps

@@ -1,0 +1,103 @@
+#!/bin/bash
+# ---------------------------------------------------------------------------
+# EC2-B — o nó de arquitetura diferente (aarch64, Graviton)
+# ---------------------------------------------------------------------------
+# Duas coisas sobem aqui, e elas cumprem requisitos distintos:
+#
+#   trabalhador-arm64   contêiner, mesma imagem da EC2-A, outra arquitetura.
+#                       É a heterogeneidade do requisito D, sem emulação.
+#   worker-jvm          máquina virtual de PROCESSO, fora de contêiner,
+#                       iniciado por script. É o segundo tipo de virtualização
+#                       do requisito D e o "ambiente iniciado por script" do G.
+#
+# Esta instância pode subir DEPOIS do núcleo, a qualquer momento, e o sistema
+# a absorve sozinho — é o requisito G pedindo exatamente isso.
+# ---------------------------------------------------------------------------
+set -euxo pipefail
+exec > >(tee /var/log/minigrid-bootstrap.log) 2>&1
+
+echo "=== MiniGrid: bootstrap do nó Graviton ($(uname -m)) ==="
+
+dnf update -y
+# `java-21-amazon-corretto-devel` em vez do runtime: o script de inicialização
+# compila o worker se o jar não existir, e para isso precisa do compilador.
+dnf install -y docker git jq java-21-amazon-corretto-devel maven
+
+systemctl enable --now docker
+usermod -aG docker ec2-user
+
+mkdir -p /usr/local/lib/docker/cli-plugins
+ARQ="$(uname -m)"
+curl -sSL "https://github.com/docker/compose/releases/latest/download/docker-compose-linux-$${ARQ}" \
+  -o /usr/local/lib/docker/cli-plugins/docker-compose
+chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+
+git clone --depth 1 ${repositorio} /opt/minigrid
+cd /opt/minigrid
+
+# A credencial do armazém é a MESMA da EC2-A, lida do Parameter Store onde o
+# núcleo a gravou. Esperar em laço porque esta instância pode subir antes de o
+# núcleo ter terminado o próprio bootstrap.
+for tentativa in $(seq 1 60); do
+  SEGREDO="$(aws ssm get-parameter --region ${regiao} \
+    --name /minigrid/s3_secret_key --with-decryption \
+    --query Parameter.Value --output text 2>/dev/null || true)"
+  [ -n "$${SEGREDO}" ] && break
+  echo "aguardando o núcleo publicar a credencial do armazém ($${tentativa}/60)"
+  sleep 10
+done
+
+# Os endereços apontam para o IP PRIVADO da EC2-A, que veio de output do
+# Terraform. É o único acoplamento entre as duas instâncias.
+cat > .env <<ENV
+CONSUL=${ip_nucleo}:8500
+RABBITMQ=amqp://minigrid:minigrid@${ip_nucleo}:5672/
+S3_ENDPOINT=http://${ip_nucleo}:9000
+S3_ACCESS_KEY=minigrid
+S3_SECRET_KEY=$${SEGREDO}
+S3_BALDE=minigrid
+RUNTIMES=python,legado
+NIVEL_LOG=INFO
+ENV
+chmod 600 .env
+
+aws ecr get-login-password --region ${regiao} \
+  | docker login --username AWS --password-stdin ${registro} || true
+
+# Só o trabalhador ARM: o núcleo (Consul, RabbitMQ, armazém) roda na EC2-A.
+# MESMO arquivo docker-compose.yml, profile diferente — é a leitura do
+# requisito G que o relatório justifica.
+docker compose build trabalhador-arm64 || true
+docker compose --profile arm up -d trabalhador-arm64
+
+# O worker JVM, fora de contêiner, por systemd para sobreviver a reinício.
+# O requisito G manda que ele seja iniciado por script documentado, e é o
+# script que o systemd chama.
+cat > /etc/systemd/system/minigrid-worker-jvm.service <<'UNIT'
+[Unit]
+Description=MiniGrid - trabalhador em maquina virtual de processo (JVM)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/minigrid
+ExecStart=/opt/minigrid/scripts/iniciar-worker-jvm.sh
+Restart=on-failure
+RestartSec=10
+User=root
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+systemctl daemon-reload
+systemctl enable minigrid-worker-jvm
+# NÃO inicia agora, de propósito: o requisito G pede demonstrar que o sistema
+# funciona antes deste nó se registrar e o absorve quando ele aparece. Quem
+# liga é o roteiro do vídeo, com:
+#   sudo systemctl start minigrid-worker-jvm
+
+echo "=== nó Graviton no ar (worker JVM habilitado, aguardando start manual) ==="
+uname -m
+docker compose --profile arm ps

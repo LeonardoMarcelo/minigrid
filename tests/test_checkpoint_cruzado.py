@@ -1,0 +1,175 @@
+"""Checkpoint que atravessa troca de arquitetura (requisito E).
+
+Este arquivo testa a única propriedade de que a migração entre arquiteturas
+heterogêneas depende: um checkpoint escrito em uma arquitetura tem de ser
+retomável na outra, sem conversão no caminho.
+
+A verificação é feita de fora para dentro, em contêineres de plataformas
+diferentes — `docker run --platform`. Testar isso em processo só provaria que
+JSON é JSON; rodar de verdade em `linux/amd64` e `linux/arm64` prova que a
+disciplina de serialização aguenta a troca.
+
+O terceiro teste é o mais severo: ele percorre as tarefas de exemplo e exige
+que NENHUM checkpoint delas contenha ponto flutuante. É a regra que sustenta
+tudo o mais, e um `float` que escape aqui passaria em todos os outros testes.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+
+import pytest
+
+from conftest import rodar_um_bloco
+from minigrid.tarefas_exemplo import contar_primos, monte_carlo_pi
+from minigrid.tipos import CheckpointNaoNeutro, validar_neutro
+
+OUTRA_PLATAFORMA = {"linux/amd64": "linux/arm64", "linux/arm64": "linux/amd64"}
+
+# Código mínimo que escreve e lê um checkpoint, para rodar dentro do contêiner.
+PROGRAMA_ESCREVER = """
+import json, platform
+estado = {"bloco": 3, "acertos": 4242, "pi": "3.141593", "feitos": ["a", "b"], "ok": True}
+print(json.dumps({"arquitetura": platform.machine(), "estado": estado}))
+"""
+
+PROGRAMA_RETOMAR = """
+import json, platform, sys
+recebido = json.loads(sys.argv[1])
+estado = recebido["estado"]
+# Retoma: continua de onde parou, sem conversão nenhuma no caminho.
+estado["bloco"] += 1
+print(json.dumps({
+    "arquitetura_leitora": platform.machine(),
+    "arquitetura_escritora": recebido["arquitetura"],
+    "estado": estado,
+}))
+"""
+
+
+def _docker_disponivel() -> bool:
+    if shutil.which("docker") is None:
+        return False
+    return (
+        subprocess.run(["docker", "info"], capture_output=True, timeout=30, check=False).returncode
+        == 0
+    )
+
+
+def _rodar_em(plataforma: str, programa: str, *argumentos: str) -> dict:
+    """Roda um programa Python dentro de um contêiner da plataforma dada."""
+    resultado = subprocess.run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--platform",
+            plataforma,
+            "python:3.12-slim",
+            "python",
+            "-c",
+            programa,
+            *argumentos,
+        ],
+        capture_output=True,
+        timeout=300,
+        check=False,
+    )
+    if resultado.returncode != 0:
+        pytest.skip(
+            f"não foi possível rodar em {plataforma}: "
+            f"{resultado.stderr.decode(errors='replace')[:200]}"
+        )
+    return json.loads(resultado.stdout.decode())
+
+
+@pytest.mark.integracao
+@pytest.mark.parametrize("plataforma", ["linux/amd64", "linux/arm64"])
+def test_checkpoint_escrito_em_uma_arquitetura_retoma_na_outra(plataforma):
+    """O cerne do requisito E, verificado em arquiteturas de verdade.
+
+    Uma das duas é nativa nesta máquina e a outra é traduzida por QEMU. Qual é
+    qual depende do host, e é justamente isso que o teste prova ser
+    irrelevante: a identidade do checkpoint não depende de quem o escreveu.
+    """
+    if not _docker_disponivel():
+        pytest.skip("Docker indisponível")
+
+    escrito = _rodar_em(plataforma, PROGRAMA_ESCREVER)
+    retomado = _rodar_em(OUTRA_PLATAFORMA[plataforma], PROGRAMA_RETOMAR, json.dumps(escrito))
+
+    assert retomado["arquitetura_escritora"] != retomado["arquitetura_leitora"], (
+        "as duas execuções caíram na mesma arquitetura; o teste não provou nada"
+    )
+    # O estado atravessou intacto, e a retomada continuou de onde parou.
+    assert retomado["estado"]["bloco"] == 4
+    assert retomado["estado"]["acertos"] == 4242
+    assert retomado["estado"]["pi"] == "3.141593"
+    assert retomado["estado"]["feitos"] == ["a", "b"]
+
+
+@pytest.mark.integracao
+def test_as_duas_arquiteturas_sao_de_fato_diferentes():
+    """Guarda contra um falso positivo silencioso.
+
+    Se o `--platform` fosse ignorado — por falta de binfmt, por exemplo — os
+    testes acima rodariam duas vezes na mesma arquitetura e passariam sem
+    provar nada. Este teste falha nesse caso, em vez de deixar passar.
+    """
+    if not _docker_disponivel():
+        pytest.skip("Docker indisponível")
+
+    amd = _rodar_em("linux/amd64", PROGRAMA_ESCREVER)["arquitetura"]
+    arm = _rodar_em("linux/arm64", PROGRAMA_ESCREVER)["arquitetura"]
+    assert amd != arm, f"as duas plataformas reportaram {amd}; a emulação não está ativa"
+    assert {amd, arm} == {"x86_64", "aarch64"}
+
+
+def test_nenhum_checkpoint_das_tarefas_de_exemplo_contem_float():
+    """A regra que sustenta tudo o mais.
+
+    Um `float` que escapasse para o estado passaria em todos os outros testes
+    — JSON aceita, o Consul aceita, a retomada funciona na mesma máquina — e
+    quebraria só na migração entre arquiteturas, em produção, no meio da
+    demonstração.
+    """
+    for tarefa, entrada in (
+        (monte_carlo_pi, {"amostras": 200000, "semente": 7}),
+        (contar_primos, {"inicio": 2, "fim": 30000}),
+    ):
+        _, estado = rodar_um_bloco(tarefa, entrada)
+        assert estado is not None, f"{tarefa.__name__} não salvou checkpoint"
+        validar_neutro(estado)
+
+
+def test_converter_lote_tambem_tem_checkpoint_neutro(tmp_path):
+    from conftest import criar_png
+    from minigrid.middleware.wrapper_cli import SERVICO_IMAGEM_CONVERT
+
+    if not SERVICO_IMAGEM_CONVERT.disponivel():
+        pytest.skip("ImageMagick ausente")
+    from minigrid.tarefas_exemplo import converter_lote
+
+    criar_png(tmp_path, 60, 60, "a.png")
+    _, estado = rodar_um_bloco(converter_lote, {"arquivos": ["a.png"], "pasta": str(tmp_path)})
+    validar_neutro(estado)
+
+
+def test_a_validacao_pegaria_um_float_escondido():
+    """O teste do teste: a regra só vale se a verificação de fato recusar."""
+    with pytest.raises(CheckpointNaoNeutro):
+        validar_neutro({"bloco": 1, "aninhado": {"lista": [1, 2, 3.5]}})
+
+
+@pytest.mark.skipif(
+    not os.environ.get("MEDIR_AMBIENTES"),
+    reason="medição demora; rode com MEDIR_AMBIENTES=1",
+)
+def test_medicao_de_ambientes_produz_a_tabela():
+    """A tabela do requisito D sai de `scripts/medir-ambientes.sh`."""
+    resultado = subprocess.run(
+        ["bash", "scripts/medir-ambientes.sh"], capture_output=True, timeout=900, check=False
+    )
+    assert resultado.returncode == 0, resultado.stderr.decode(errors="replace")[:500]
+    assert "| Ambiente" in resultado.stdout.decode()

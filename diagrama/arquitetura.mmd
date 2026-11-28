@@ -1,0 +1,90 @@
+graph TB
+
+  subgraph APP["① CAMADA DE APLICAÇÃO"]
+    direction LR
+    CLI["<b>cliente_cli.py</b><br/>submeter · estado<br/>resultado · acompanhar"]
+    PAINEL["<b>painel web</b><br/>assinante de eventos"]
+  end
+
+  subgraph MW["② CAMADA DE MIDDLEWARE — minigrid.middleware"]
+    direction LR
+    FACHADA["<b>MiniGridCliente</b><br/>interface uniforme<br/><i>não conhece endereços</i>"]
+    DESC["descoberta<br/><i>resolve o líder</i>"]
+    INTER["interceptadores<br/><i>tempo + origem</i>"]
+    WRAP["wrapper_cli<br/><i>ImageMagick</i>"]
+    CKPT["checkpoints<br/><i>JSON neutro</i>"]
+  end
+
+  subgraph TR["③ CAMADA DE TRANSPORTE"]
+    direction LR
+    GRPC["gRPC / HTTP-2<br/>TCP 50051"]
+    AMQP["AMQP 0-9-1<br/>TCP 5672"]
+    HTTP["HTTP<br/>Consul · armazém"]
+  end
+
+  subgraph EC2A["④ EC2-A · t3.medium · x86_64 · ambiente: CONTÊINERES (namespaces + cgroups v2)"]
+    direction TB
+    C1["<b>coordenador-1</b><br/>LÍDER"]
+    C2["coordenador-2<br/><i>standby</i>"]
+    FILAS[("<b>minigrid.tarefas</b><br/>direct · durável<br/>prefetch 1 · ack manual")]
+    EVENTOS[("<b>minigrid.eventos</b><br/>topic · pub/sub<br/>5 estados")]
+    CONSUL["<b>Consul</b><br/>serviço de nomes<br/>lock de liderança<br/>KV: estado + checkpoints"]
+    ARMAZEM[("armazém S3<br/>entradas · resultados")]
+    TA["<b>trabalhador</b><br/>CONTÊINER x86_64<br/>cpus 0.5 · 512M · pids 128"]
+  end
+
+  subgraph EC2B["⑤ EC2-B · t4g.small · aarch64 GRAVITON — dois ambientes virtuais"]
+    direction LR
+    TB2["<b>trabalhador</b><br/>CONTÊINER aarch64<br/>sem emulação"]
+    JVM["<b>worker-jvm</b><br/>MÁQUINA VIRTUAL DE PROCESSO<br/>fora de contêiner<br/>iniciado por script"]
+  end
+
+  %% ---- caminho da tarefa (numerado) --------------------------------------
+  CLI ==>|"1 · submeter"| FACHADA
+  FACHADA ==> INTER ==> GRPC
+  GRPC ==>|"2 · Submeter (RPC)"| C1
+  C1 ==>|"3 · publica (durável)"| FILAS
+  FILAS ==>|"4 · entrega"| TA
+  FILAS ==>|"4 · python.arm64"| TB2
+  FILAS ==>|"4 · jvm.qualquer"| JVM
+  TA ==>|"5 · eventos de estado"| EVENTOS
+  EVENTOS ==>|"6 · assina tarefa.#"| PAINEL
+  C1 ==>|"7 · Acompanhar (stream)"| CLI
+
+  %% ---- os outros dois nós, mesmo padrão ----------------------------------
+  TB2 --> EVENTOS
+  JVM --> EVENTOS
+  EVENTOS --> C1
+  EVENTOS --> C2
+
+  %% ---- nomeação e coordenação --------------------------------------------
+  DESC -.->|"resolve tag=lider"| CONSUL
+  TA -.->|"registra · TTL 15s"| CONSUL
+  TB2 -.->|"registra · aarch64"| CONSUL
+  JVM -.->|"registra · ambiente=jvm"| CONSUL
+  C1 <-.->|"lock de sessão<br/>TTL 10s · LockDelay 2s"| CONSUL
+  C2 <-.->|"disputa o lock"| CONSUL
+
+  %% ---- estado e dados ------------------------------------------------------
+  CKPT -.->|"checkpoint"| CONSUL
+  TA --> ARMAZEM
+  TB2 --> ARMAZEM
+  WRAP -.-> TA
+
+  MW -.- TR
+
+  classDef lider fill:#1b5e20,stroke:#2e7d32,color:#fff,stroke-width:2px
+  classDef standby fill:#455a64,stroke:#607d8b,color:#fff
+  classDef nomes fill:#4a148c,stroke:#7b1fa2,color:#fff,stroke-width:2px
+  classDef arm fill:#e65100,stroke:#ff9800,color:#fff,stroke-width:2px
+  classDef jvm fill:#01579b,stroke:#0288d1,color:#fff,stroke-width:2px
+  classDef fila fill:#f9a825,stroke:#f57f17,color:#000
+  classDef conteiner fill:#e8f5e9,stroke:#66bb6a,color:#000
+
+  class C1 lider
+  class C2 standby
+  class CONSUL nomes
+  class TB2 arm
+  class JVM jvm
+  class FILAS,EVENTOS fila
+  class TA conteiner

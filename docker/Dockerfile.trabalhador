@@ -1,0 +1,26 @@
+# ---------------------------------------------------------------------------
+# IMAGEM DO TRABALHADOR  (requisito D: contêiner + requisito A: programa legado)
+# ---------------------------------------------------------------------------
+# Parte da base e acrescenta UMA coisa: o ImageMagick. É ele que torna o
+# serviço legado `imagem-convert` disponível neste nó — e é por isso que o
+# wrapper do requisito A só funciona de verdade aqui, e não no coordenador.
+#
+# O trabalhador é também o único contêiner que executa código recebido pela
+# rede (mobilidade fraca, requisito E). Daí os limites de CPU, memória e
+# número de processos declarados no docker-compose.yml: a fronteira de
+# isolamento deste sistema é o cgroup, não o interpretador.
+# ---------------------------------------------------------------------------
+FROM minigrid-base:local
+
+USER root
+
+# `imagemagick` traz o binário `convert` (ImageMagick 6 no Debian estável).
+# O wrapper tenta `magick` primeiro e cai para `convert`, então funciona aqui
+# e no macOS do desenvolvimento, que tem a versão 7.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends imagemagick \
+    && rm -rf /var/lib/apt/lists/*
+
+USER minigrid
+
+CMD ["python", "-m", "minigrid.trabalhador"]

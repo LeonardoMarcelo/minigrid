@@ -1,0 +1,50 @@
+sequenceDiagram
+  autonumber
+  participant CLI as cliente
+  participant MW as middleware
+  participant CO as coordenador líder
+  participant NO as serviço de nomes
+  participant FL as fila durável
+  participant TA as trabalhador aarch64
+  participant TB as trabalhador x86_64
+  participant EV as exchange de eventos
+  participant PA as painel
+
+  Note over CLI,MW: o cliente conhece UM endereço: o serviço de nomes
+  CLI->>MW: submeter(tarefa)
+  MW->>NO: qual coordenador tem a tag lider?
+  NO-->>MW: coordenador-1:50051
+  MW->>CO: Submeter (gRPC) · interceptador mede
+  CO->>FL: publica (delivery_mode=2, mandatory)
+  CO->>NO: grava estado=recebida (síncrono)
+  CO->>EV: evento recebida
+  CO-->>MW: id_tarefa
+  MW-->>CLI: id_tarefa
+  Note over CLI: assíncrona: devolve o id ANTES de executar
+
+  EV-->>PA: recebida
+  FL->>TA: entrega (prefetch=1, ack manual)
+  TA->>EV: em_execucao
+  EV-->>PA: em_execucao
+
+  loop a cada bloco
+    TA->>NO: checkpoint {bloco, acertos, semente}
+    TA->>EV: em_execucao progresso=0.30
+    EV-->>PA: barra avança
+  end
+
+  Note over TA: SIGTERM — o nó vai ser desligado
+  TA->>TA: cancela o consumo PRIMEIRO
+  TA->>EV: evento migrada
+  TA->>FL: nack(requeue=true)
+  EV-->>PA: migrada (amarelo)
+
+  FL->>TB: reentrega a OUTRO nó, de OUTRA arquitetura
+  TB->>NO: carrega o checkpoint
+  Note over TB: retoma de 0.30, não de zero
+  TB->>EV: em_execucao progresso=0.30 arquitetura=x86_64
+  TB->>EV: concluida
+  EV-->>PA: concluida (verde)
+
+  CLI->>CO: ObterResultado
+  CO-->>CLI: resultado, idêntico ao de uma execução sem migração

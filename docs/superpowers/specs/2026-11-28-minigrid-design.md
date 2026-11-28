@@ -181,7 +181,7 @@ Decididas por mim, com o motivo que vai para o relatório. Todas revisáveis.
 | RPC cliente ↔ coordenador | **gRPC** (protobuf, HTTP/2 sobre TCP) | Interface declarada em IDL (`.proto`), empacotamento binário gerado por ferramenta, e *server-streaming* nativo — que é exatamente o mecanismo de notificação assíncrona que o requisito B pede. Com REST seria preciso inventar polling ou SSE à mão. |
 | Mensageria | **RabbitMQ** | Citado no enunciado; filas duráveis, confirmação de publicação, `ack` manual com `requeue` (base da migração), exchange `topic` para publicação/assinatura e interface web que rende imagem de vídeo. |
 | Serviço de nomes e coordenação | **Consul** | Resolve registro de serviços *e* eleição de líder com a mesma ferramenta (sessão + lock em KV), tem KV para checkpoints e tem interface web — o etcd não tem UI, e o ZooKeeper exigiria código de receita bem maior. |
-| Armazenamento de blobs | **MinIO** (um contêiner) | Entradas e resultados binários (imagens) precisam ser alcançáveis pelos dois hosts. O KV do Consul tem limite de 512 KB; mensagem AMQP com imagem dentro é má prática. Compatível com S3, e mantém o sistema portátil para `docker compose up` em qualquer máquina. |
+| Armazenamento de blobs | **`rclone serve s3`** (um contêiner) | Entradas e resultados binários (imagens) precisam ser alcançáveis pelos dois hosts. O KV do Consul tem limite de 512 KB; mensagem AMQP com imagem dentro é má prática. Compatível com S3, e mantém o sistema portátil para `docker compose up` em qualquer máquina. <br><br>**Esta linha dizia MinIO até 28/11/2026**, quando o repositório `minio/minio` foi retirado do Docker Hub (404) e o `quay.io/minio/minio` passou a exigir autenticação. Avaliados SeaweedFS (~700 MB, configuração zero) e Garage (27 MB, mas exige layout, chave e balde antes de aceitar escrita, e a imagem é distroless, sem shell para rodar o init). Escolhido rclone: 125 MB, amd64 e arm64, sobe usável em um comando sem contêiner de inicialização. Limite conhecido: `serve s3` não implementa multipart completo — irrelevante para objetos pequenos. Consequência de design que ficou: o código fala S3 por `boto3` com `endpoint_url` configurável, então trocar de armazém, ou apontar para o S3 real da AWS, é mudança de variável de ambiente. |
 | Checkpoints | **Consul KV** | São pequenos e textuais por decisão de design (ver §7-E). Um contêiner a menos que usar Redis. |
 | Programa legado encapsulado | **ImageMagick `convert`** | Programa de linha de comando real, pré-existente, e processamento de imagem é o primeiro exemplo citado pelo próprio enunciado. O resultado é visual, o que ajuda no vídeo. |
 | Linguagem do núcleo | **Python 3.12** | Cliente, middleware, coordenador, trabalhador conteinerizado, painel. |
@@ -211,7 +211,7 @@ Decididas por mim, com o motivo que vai para o relatório. Todas revisáveis.
         │  │                              │        │   --profile arm up -d        │     │
         │  │  consul            :8500 ◄───┼────────┼─ trabalhador-arm64           │     │
         │  │  rabbitmq     :5672 :15672◄──┼────────┼─   (contêiner, aarch64)      │     │
-        │  │  minio             :9000 ◄───┼────────┼─                             │     │
+        │  │  armazem           :9000 ◄───┼────────┼─                             │     │
         │  │  coordenador-1     :50051    │        │ ./scripts/iniciar-worker-    │     │
         │  │  coordenador-2     :50051    │        │     jvm.sh   (no host) ──────┼──┐  │
         │  │  trabalhador-amd64           │        │  worker-jvm (máquina virtual │  │  │
@@ -245,7 +245,7 @@ administrativo é via SSM Session Manager.
 │   checkpoints ........ salvar e retomar                     │
 ├─────────────────────────────────────────────────────────────┤
 │ TRANSPORTE    gRPC/HTTP-2 (TCP 50051) · AMQP 0-9-1 (TCP 5672)│
-│               HTTP (Consul 8500, MinIO 9000) · pipes POSIX  │
+│               HTTP (Consul 8500, armazém 9000) · pipes POSIX  │
 ├─────────────────────────────────────────────────────────────┤
 │ SO / AMBIENTE Linux + namespaces + cgroups v2 (contêiner)   │
 │   VIRTUAL     JVM (máquina virtual de processo)             │
@@ -270,7 +270,7 @@ cliente                coordenador-líder         RabbitMQ              trabalha
   │                          │                       │                      │─ checkpoint → Consul KV
   │◄══ "concluida" ══════════│◄══════════════════════│◄─ evento ────────────│─ ack
   │                          │                       │                      │
-  │─ ObterResultado ────────►│── busca no MinIO      │                      │
+  │─ ObterResultado ────────►│── busca no armazém      │                      │
   │◄─ bytes ─────────────────│                       │                      │
 ```
 
@@ -285,7 +285,7 @@ fachada `MiniGridCliente`, com quatro operações:
 
 ```python
 class MiniGridCliente:
-    def submeter(self, tarefa: Tarefa) -> str: ...              # devolve id, não bloqueia
+    def submeter(self, tarefa: Tarefa) -> str: ...  # devolve id, não bloqueia
     def consultar_estado(self, id_tarefa: str) -> Estado: ...
     def obter_resultado(self, id_tarefa: str) -> bytes: ...
     def acompanhar(self, id_tarefa: str) -> Iterator[Evento]: ...
@@ -386,7 +386,7 @@ do modelo.
 | 5 | fila → trabalhador | AMQP, `ack` manual | assíncrona | **persistente** | discreta |
 | 6 | trabalhador → exchange de eventos | AMQP, publicação/assinatura | assíncrona | transiente (por decisão) | discreta |
 | 7 | exchange → painel | AMQP, assinatura | assíncrona | transiente | fluxo |
-| 8 | trabalhador → MinIO (entrada e resultado) | HTTP / S3 | síncrona | **persistente** | fluxo |
+| 8 | trabalhador → armazém de blobs (entrada e resultado) | HTTP / S3 | síncrona | **persistente** | fluxo |
 | 9 | trabalhador → Consul KV (checkpoint) | HTTP | síncrona | **persistente** | discreta |
 | 10 | trabalhador → Consul (registro, TTL) | HTTP | síncrona | persistente enquanto a sessão vive | discreta |
 | 11 | coordenador ↔ Consul (lock de liderança) | HTTP, *blocking query* | síncrona bloqueante | **persistente** | discreta |
@@ -459,7 +459,7 @@ honesta.
   "afinidade": "qualquer | amd64 | arm64",
   "codigo": "<fonte Python ou .jar em base64>",
   "ponto_de_entrada": "executar",
-  "entrada": { "uri": "minio://minigrid/entradas/<id>", "ou_inline": "..." },
+  "entrada": { "uri": "s3://minigrid/entradas/<id>", "ou_inline": "..." },
   "checkpoint": null
 }
 ```
@@ -518,7 +518,7 @@ um `x86_64`.
 
 **Recursos locais a reestabelecer no destino** — o enunciado pede isso
 explicitamente, e o relatório vai listar: o diretório temporário de trabalho é
-recriado; a entrada é rebaixada do MinIO pela URI (é por isso que entrada grande
+recriado; a entrada é rebaixada do armazém pela URI (é por isso que entrada grande
 não viaja na mensagem); a conexão AMQP e o canal são novos; a sessão Consul e a
 verificação TTL são do trabalhador de destino, não do de origem; o `.jar` é
 recarregado em um `ClassLoader` novo; qualquer arquivo parcial do `convert` é
@@ -526,7 +526,7 @@ descartado e o lote recomeça do último arquivo confirmado no checkpoint. Nada 
 descritor de arquivo ou conexão atravessa a migração — e isso é uma propriedade
 do design, não uma limitação acidental.
 
-**Idempotência.** O resultado é escrito em `minio://minigrid/resultados/<id>`,
+**Idempotência.** O resultado é escrito em `s3://minigrid/resultados/<id>`,
 com o mesmo nome; reexecução de bloco sobrescreve em vez de duplicar.
 
 ### F — Nomeação e coordenação
@@ -548,15 +548,34 @@ O trabalhador bate `PUT /v1/agent/check/pass/ttl-<ID>` a cada 5 segundos. Se
 morrer, a verificação vai a `critical` em 15 s e o serviço é removido em 45 s.
 
 **Eleição de líder.** Cada coordenador cria uma sessão Consul
-(`TTL=15s`, `Behavior=release`, `LockDelay=5s`) e tenta
+(`TTL=10s`, `Behavior=release`, `LockDelay=2s`) e tenta
 `PUT /v1/kv/minigrid/lider?acquire=<sessao>`. Os **dois** se registram em Consul
 como serviço `coordenador`; o que ganha o lock escreve o próprio endereço em
 `minigrid/lider/endereco` e acrescenta a tag `lider` ao seu registro — é a tag,
 e não o registro, que muda na eleição. O perdedor fica em uma *blocking query*
 sobre a chave `minigrid/lider` e adquire o lock no instante em que ele é
 liberado. Quando o líder morre, a sessão expira pelo TTL, o lock é liberado e o
-standby assume em **no máximo 15 segundos** (TTL) **mais 5 segundos**
-(`LockDelay`). O coordenador não-líder continua escutando gRPC, mas responde
+standby assume.
+
+**O prazo real, medido e não estimado:** o Consul NÃO invalida uma sessão no
+TTL exato — ele aplica até o DOBRO do TTL como margem de segurança, e só então
+começa a contar o `LockDelay`. Medido nesta implementação, com TTL de 10 s e
+`LockDelay` de 5 s, o standby assumiu após **25,1 segundos**. Decompondo com
+TTL 10 s e `LockDelay` 2 s: o Consul **liberou** o lock em 20,1 s (= 2x o TTL)
+e a nova sessão **tomou** em 22,2 s (+ `LockDelay`). Esses 22,2 s são o piso
+imposto pelo Consul.
+
+O failover ponta a ponta medido na eleição real é de **25,5 segundos**, e o
+teste `test_standby_assume_quando_o_lider_cai` falha se passar de 30. A
+primeira versão do laço de disputa levava 33,8 s: depois de o lock ser
+liberado, a aquisição ainda falhava por causa do `LockDelay`, e a consulta
+bloqueante seguinte esperava a janela inteira de 10 s antes de tentar de novo.
+Encurtar essa janela para 2 s eliminou os ~8 s desperdiçados. Esta seção prometia "no máximo 15 s + 5 s = 20 s" antes de alguém
+medir; o número estava errado por ignorar a margem do Consul.
+
+Desligamento ORDENADO é outra história: o coordenador que sai libera o lock
+explicitamente e o standby assume em segundos, sem pagar TTL nenhum — há teste
+com TTL de 30 s que prova justamente isso. O coordenador não-líder continua escutando gRPC, mas responde
 `FAILED_PRECONDITION` informando o endereço do líder.
 
 **Como o cliente acha o coordenador sem saber o endereço.** O SDK consulta
@@ -590,7 +609,7 @@ Um único `docker-compose.yml` na raiz de `infra_sd/`, com profiles:
 
 | Comando | Onde | O que sobe |
 |---|---|---|
-| `docker compose up -d` | EC2-A | consul, rabbitmq, minio, coordenador-1, coordenador-2, trabalhador-amd64, painel |
+| `docker compose up -d` | EC2-A | consul, rabbitmq, armazem, coordenador-1, coordenador-2, trabalhador-amd64, painel |
 | `docker compose --profile arm up -d` | EC2-B | trabalhador-arm64 |
 | `docker compose --profile local up -d` | máquina do aluno | tudo, mais o trabalhador arm64 emulado por QEMU |
 | `./scripts/iniciar-worker-jvm.sh` | EC2-A ou EC2-B | worker-jvm no host, fora de contêiner |
@@ -787,7 +806,7 @@ limpa sem digitação ao vivo.
 |---|---|
 | Instância esquecida ligada come o crédito | Budgets em 10/25/40, `desligar.yml`, aviso no topo do README |
 | `deploy.resources.limits` não aplicar em compose fora de Swarm | Verificar na primeira entrega com `docker inspect` e leitura do cgroup; se falhar, usar `cpus:` e `mem_limit:` no nível do serviço |
-| TTL de sessão curto causa eleição oscilante | 15 s com `LockDelay` de 5 s é conservador; medir e documentar |
+| TTL de sessão curto causa eleição oscilante | Medido: TTL 10 s (mínimo do Consul) com `LockDelay` de 2 s dá failover de ~22 s sem oscilação; há teste provando que o líder vivo NÃO é destituído após 12 s |
 | Build `arm64` lento no CI | Runner `ubuntu-24.04-arm` nativo; `buildx` com QEMU apenas como alternativa, e só no push |
 | Checkpoint com dado dependente de arquitetura passa sem ser notado | Teste automatizado que escreve o checkpoint em uma arquitetura e o retoma na outra, rodando em matriz `linux/amd64` × `linux/arm64` no `validar.yml`; JSON estrito, serialização binária nativa proibida por revisão |
 | `t3.medium` não aguentar a pilha | Estimativa de 1,1 GB contra 4 GB disponíveis; se faltar, o painel é o primeiro a sair |
@@ -814,7 +833,7 @@ Decisões internas que não mudam o que é entregue:
 Cada etapa termina em algo demonstrável, para que o vídeo possa ser gravado por
 partes se o prazo apertar.
 
-1. Esqueleto do repositório, `.proto`, compose com Consul, RabbitMQ e MinIO
+1. Esqueleto do repositório, `.proto`, compose com Consul, RabbitMQ e o armazém de blobs
    subindo localmente.
 2. Coordenador com gRPC e os quatro métodos; cliente de linha de comando;
    tarefa executando em um trabalhador conteinerizado. **Cobre A parcial, B, C.**
