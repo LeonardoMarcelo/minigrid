@@ -208,6 +208,15 @@ class ClienteConsul:
         resposta = self._http.get(f"{self.base}/v1/session/list")
         return resposta.json() if resposta.ok else []
 
+    def servicos_do_agente(self) -> dict:
+        """Todos os serviços registrados neste agente, saudáveis ou não.
+
+        `servicos_saudaveis` filtra por `passing`; este devolve o registro
+        bruto. Usado pelos testes para limpar resíduo entre execuções.
+        """
+        resposta = self._http.get(f"{self.base}/v1/agent/services")
+        return resposta.json() if resposta.ok else {}
+
     def adquirir(self, chave: str, id_sessao: str, valor: Any) -> bool:
         """Tenta tomar o lock. Devolve se conseguiu.
 

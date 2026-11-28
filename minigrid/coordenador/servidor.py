@@ -128,6 +128,24 @@ class ServicoMiniGrid(minigrid_pb2_grpc.MiniGridServicer):
         # cliente recebe erro e nenhum estado foi divulgado — em vez de uma
         # tarefa "recebida" que nunca existiu na fila.
         mensageria.publicar_tarefa(self._canal, descritor)
+
+        # O estado `recebida` é gravado AQUI, de forma síncrona, e não deixado
+        # para o materializador. O materializador é assíncrono: havia uma
+        # janela em que o cliente já tinha o identificador na mão e
+        # `ConsultarEstado` respondia NOT_FOUND — o sistema negando uma tarefa
+        # que ele acabou de aceitar. O evento abaixo continua sendo publicado,
+        # porque é dele que vivem o painel e os fluxos `Acompanhar`; a
+        # diferença é que a verdade não depende mais de ele chegar primeiro.
+        self._consul.kv_escrever(
+            chave_estado(id_tarefa),
+            {
+                "estado": Estado.RECEBIDA.value,
+                "progresso": 0.0,
+                "trabalhador": "",
+                "arquitetura": "",
+                "detalhe": "",
+            },
+        )
         mensageria.publicar_evento(self._canal, id_tarefa, Estado.RECEBIDA, {})
 
         return minigrid_pb2.RespostaSubmissao(id_tarefa=id_tarefa)

@@ -1,0 +1,288 @@
+"""Trabalhador completo: consumo, execução, eventos e resultado idempotente.
+
+O teste que mais importa aqui é o da REENTREGA (Foco de Revisão 2). O RabbitMQ
+entrega "ao menos uma vez" por definição: uma tarefa pode ser executada duas
+vezes, e o sistema tem de terminar com um resultado só. A garantia não vem de
+deduplicação — vem do caminho de gravação ser derivado só do identificador, o
+que torna a segunda execução uma sobrescrita.
+
+E o teste do desacoplamento no tempo: tarefa com afinidade que ninguém atende
+espera na fila em vez de ser recusada. É o requisito C em uma asserção.
+"""
+
+import threading
+
+import pytest
+
+from conftest import ENDERECO_CONSUL, esperar_ate
+from minigrid.middleware import mensageria
+from minigrid.middleware.consul import ClienteConsul
+from minigrid.middleware.descoberta import identidade_local
+from minigrid.tipos import Afinidade, DescritorTarefa, Estado, Runtime
+from minigrid.trabalhador.consumidor import Trabalhador
+from minigrid.trabalhador.sobrecarga import DetectorSobrecarga
+
+pytestmark = pytest.mark.integracao
+
+CODIGO_RAPIDO = (
+    "def executar(entrada, estado, salvar):\n"
+    "    salvar({'passo': 1}, '0.50')\n"
+    "    return {'valor': entrada.get('x', 0) * 2}"
+)
+CODIGO_EXPLODE = "def executar(entrada, estado, salvar):\n    raise ValueError('explodiu')"
+CODIGO_LONGO = (
+    "def executar(entrada, estado, salvar):\n"
+    "    i = (estado or {}).get('i', 0)\n"
+    "    while i < 40:\n"
+    "        i += 1\n"
+    "        salvar({'i': i}, f'{i/40:.2f}')\n"
+    "        import time; time.sleep(0.05)\n"
+    "    return {'i': i}"
+)
+
+
+def _executar_sem_alarme(descritor, estado, salvar, limite_segundos=300):
+    """Executa a tarefa sem o limite de tempo por SIGALRM.
+
+    O trabalhador real exige a thread principal, porque SIGALRM só é entregue
+    lá. Aqui ele roda em thread auxiliar, então o limite de tempo é substituído
+    — e isso é honesto porque o limite tem os seus próprios testes, na thread
+    principal, em `test_executor.py`. O que estes testes verificam é o ciclo de
+    consumo, publicação e confirmação.
+
+    Injetado por parâmetro e não por monkeypatch: patch de atributo de módulo
+    não sobrevive a dois testes com threads simultâneas, e já quebrou um teste
+    por isso.
+    """
+    import shutil
+
+    import minigrid.trabalhador.executor as ex
+    from minigrid.tipos import TarefaFalhou
+
+    modulo, diretorio = ex._carregar_modulo(descritor.id_tarefa, descritor.codigo)
+    try:
+        ponto = getattr(modulo, descritor.ponto_de_entrada, None)
+        if not callable(ponto):
+            raise TarefaFalhou(f"tarefa {descritor.id_tarefa}: sem ponto de entrada")
+        return ponto(descritor.entrada, estado, salvar)
+    except TarefaFalhou:
+        raise
+    except Exception as erro:
+        raise TarefaFalhou(f"tarefa {descritor.id_tarefa}: {erro}") from erro
+    finally:
+        shutil.rmtree(diretorio, ignore_errors=True)
+
+
+def descritor(id_tarefa, codigo=CODIGO_RAPIDO, **extras):
+    campos = {
+        "id_tarefa": id_tarefa,
+        "runtime": Runtime.PYTHON,
+        "afinidade": Afinidade.QUALQUER,
+        "codigo": codigo,
+        "ponto_de_entrada": "executar",
+        "entrada": {"x": 21},
+    }
+    campos.update(extras)
+    return DescritorTarefa(**campos)
+
+
+class _Sistema:
+    """Um trabalhador de verdade rodando em thread, com eventos observáveis.
+
+    O trabalhador real exige a thread principal (SIGALRM), então aqui ele roda
+    em thread auxiliar com o limite de tempo desligado. O que está sendo
+    testado é o ciclo de consumo e publicação, não o limite de tempo — esse
+    tem os seus testes em `test_executor.py`, na thread principal.
+    """
+
+    def __init__(self, conexao, canal, armazem, consul, **extras):
+        self.consul, self.canal, self.armazem = consul, canal, armazem
+        self.eventos: list = []
+        self._canal_observador = conexao.channel()
+        mensageria.assinar_eventos(self._canal_observador, "tarefa.#", self.eventos.append)
+
+        identidade = {**identidade_local(), "id": "trab-teste", "runtimes": ["python", "legado"]}
+        identidade.update(extras.pop("identidade", {}))
+        self.trabalhador = Trabalhador(
+            ClienteConsul(ENDERECO_CONSUL),
+            conexao,
+            armazem,
+            identidade,
+            executor=_executar_sem_alarme,
+            **extras,
+        )
+        self._thread = threading.Thread(target=self.trabalhador.iniciar, daemon=True)
+
+    def iniciar(self):
+        self._thread.start()
+        return self
+
+    def parar(self):
+        self.trabalhador.parar(devolver=False)
+        try:
+            self._canal_observador.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def estados_de(self, id_tarefa):
+        return [e.estado for e in self.eventos if e.id_tarefa == id_tarefa]
+
+    def submeter(self, desc):
+        mensageria.publicar_tarefa(self.canal, desc)
+        return desc.id_tarefa
+
+
+@pytest.fixture
+def sistema(conexao, canal, armazem, consul):
+    s = _Sistema(conexao, canal, armazem, consul).iniciar()
+    yield s
+    s.parar()
+
+
+def test_tarefa_submetida_e_executada_e_o_resultado_fica_disponivel(sistema):
+    sistema.submeter(descritor("t-exec-1"))
+    assert esperar_ate(lambda: Estado.CONCLUIDA in sistema.estados_de("t-exec-1"), limite_s=20)
+    conteudo = sistema.armazem.ler("s3://minigrid/resultados/t-exec-1")
+    assert b"42" in conteudo
+
+
+def test_a_sequencia_de_estados_termina_em_concluida(sistema):
+    sistema.submeter(descritor("t-exec-2"))
+    assert esperar_ate(lambda: Estado.CONCLUIDA in sistema.estados_de("t-exec-2"), limite_s=20)
+    estados = sistema.estados_de("t-exec-2")
+    assert estados[0] is Estado.EM_EXECUCAO
+    assert estados[-1] is Estado.CONCLUIDA
+
+
+def test_o_evento_carrega_a_arquitetura_de_quem_executou(sistema):
+    """A prova de heterogeneidade viaja em cada evento (requisito D)."""
+    import platform
+
+    sistema.submeter(descritor("t-arq"))
+    assert esperar_ate(lambda: Estado.CONCLUIDA in sistema.estados_de("t-arq"), limite_s=20)
+    deste = [e for e in sistema.eventos if e.id_tarefa == "t-arq"]
+    assert all(e.arquitetura == platform.machine() for e in deste)
+    assert all(e.trabalhador == "trab-teste" for e in deste)
+
+
+def test_tarefa_que_falha_vira_falhou_e_o_trabalhador_segue_vivo(sistema):
+    sistema.submeter(descritor("t-ruim", codigo=CODIGO_EXPLODE))
+    assert esperar_ate(lambda: Estado.FALHOU in sistema.estados_de("t-ruim"), limite_s=20)
+
+    # O trabalhador continua consumindo: é a parte que mais importa.
+    sistema.submeter(descritor("t-bom"))
+    assert esperar_ate(lambda: Estado.CONCLUIDA in sistema.estados_de("t-bom"), limite_s=20)
+
+
+def test_tarefa_que_falha_nao_volta_para_a_fila(sistema):
+    """Falha de CÓDIGO não se resolve reentregando — viraria laço infinito."""
+    sistema.submeter(descritor("t-ruim-2", codigo=CODIGO_EXPLODE))
+    assert esperar_ate(lambda: Estado.FALHOU in sistema.estados_de("t-ruim-2"), limite_s=20)
+    fila = sistema.canal.queue_declare(
+        mensageria.nome_fila(Runtime.PYTHON, Afinidade.QUALQUER), durable=True, passive=True
+    )
+    assert fila.method.message_count == 0
+
+
+def test_reentrega_da_mesma_tarefa_nao_duplica_o_resultado(sistema):
+    """Foco de revisão 2: at-least-once do broker não pode virar dois resultados.
+
+    A garantia não é deduplicação: é o caminho de gravação ser derivado só do
+    identificador, o que faz a segunda execução sobrescrever a primeira.
+    """
+    sistema.submeter(descritor("t-dup"))
+    assert esperar_ate(lambda: Estado.CONCLUIDA in sistema.estados_de("t-dup"), limite_s=20)
+    primeiro = sistema.armazem.ler("s3://minigrid/resultados/t-dup")
+
+    # Reentrega literal: a mesma tarefa, publicada de novo.
+    sistema.submeter(descritor("t-dup"))
+    assert esperar_ate(
+        lambda: sistema.estados_de("t-dup").count(Estado.CONCLUIDA) >= 2, limite_s=20
+    )
+    assert sistema.armazem.ler("s3://minigrid/resultados/t-dup") == primeiro
+
+
+def test_trabalhador_so_consome_as_filas_dos_seus_runtimes(conexao, canal, armazem, consul):
+    identidade = {**identidade_local(), "id": "trab-py", "runtimes": ["python"]}
+    t = Trabalhador(ClienteConsul(ENDERECO_CONSUL), conexao, armazem, identidade)
+    filas = t.filas()
+    assert mensageria.nome_fila(Runtime.JVM, Afinidade.QUALQUER) not in filas
+    assert mensageria.nome_fila(Runtime.PYTHON, Afinidade.QUALQUER) in filas
+
+
+def test_trabalhador_nao_consome_a_fila_da_outra_arquitetura(conexao, canal, armazem, consul):
+    """É esta exclusão que faz a afinidade significar algo."""
+    identidade = {**identidade_local(), "id": "trab-x", "runtimes": ["python"]}
+    identidade["arquitetura"] = "x86_64"
+    t = Trabalhador(ClienteConsul(ENDERECO_CONSUL), conexao, armazem, identidade)
+    filas = t.filas()
+    assert mensageria.nome_fila(Runtime.PYTHON, Afinidade.AMD64) in filas
+    assert mensageria.nome_fila(Runtime.PYTHON, Afinidade.ARM64) not in filas
+
+
+def test_tarefa_com_afinidade_que_ninguem_atende_espera_na_fila(sistema):
+    """Foco de revisão 1, na prática: desacoplamento no tempo do requisito C."""
+    import platform
+
+    outra = Afinidade.AMD64 if platform.machine() == "aarch64" else Afinidade.ARM64
+    sistema.submeter(descritor("t-espera", afinidade=outra))
+
+    assert esperar_ate(
+        lambda: (
+            sistema.canal.queue_declare(
+                mensageria.nome_fila(Runtime.PYTHON, outra), durable=True, passive=True
+            ).method.message_count
+            == 1
+        ),
+        limite_s=10,
+    )
+    assert Estado.EM_EXECUCAO not in sistema.estados_de("t-espera")
+
+
+def test_checkpoint_e_removido_ao_concluir(sistema):
+    """Checkpoint de tarefa concluída é lixo que confundiria uma retomada."""
+    from minigrid.middleware.checkpoints import RepositorioCheckpoints
+
+    sistema.submeter(descritor("t-limpa"))
+    assert esperar_ate(lambda: Estado.CONCLUIDA in sistema.estados_de("t-limpa"), limite_s=20)
+    assert RepositorioCheckpoints(sistema.consul).carregar("t-limpa") is None
+
+
+def test_progresso_e_divulgado_durante_a_execucao(sistema):
+    """O painel precisa ver movimento, não só o fim."""
+    sistema.submeter(descritor("t-prog", codigo=CODIGO_LONGO))
+    assert esperar_ate(
+        lambda: any(
+            0.0 < e.progresso < 1.0
+            for e in sistema.eventos
+            if e.id_tarefa == "t-prog" and e.estado is Estado.EM_EXECUCAO
+        ),
+        limite_s=20,
+    )
+    sistema.trabalhador.parar(devolver=True)
+
+
+def test_catalogo_anuncia_nativos_e_legado_no_mesmo_formato(sistema):
+    """Requisito A: o legado é "um serviço como qualquer outro" — mesmo formato."""
+    sistema.trabalhador.anunciar_catalogo()
+    nativo = sistema.consul.kv_ler("minigrid/catalogo/monte_carlo_pi")
+    assert nativo["tipo"] == "nativo"
+    assert set(nativo) >= {"nome", "tipo", "interface", "disponivel"}
+
+    from minigrid.middleware.wrapper_cli import SERVICO_IMAGEM_CONVERT
+
+    if SERVICO_IMAGEM_CONVERT.disponivel():
+        legado = sistema.consul.kv_ler("minigrid/catalogo/imagem-convert")
+        assert legado["tipo"] == "legado"
+        # As MESMAS chaves do nativo: é isso que "como qualquer outro" significa.
+        assert set(legado) >= {"nome", "tipo", "interface", "disponivel"}
+
+
+def test_detector_de_sobrecarga_usa_as_cpus_do_cgroup():
+    """Dentro de um contêiner a carga do host mentiria sobre a saturação."""
+    d = DetectorSobrecarga(limiar_carga=2.0)
+    assert d._cpus >= 0.1
+    assert d.carga_por_cpu() >= 0.0
+    d.forcar(True)
+    assert d.sobrecarregado()
+    d.forcar(False)

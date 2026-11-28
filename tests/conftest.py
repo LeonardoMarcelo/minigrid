@@ -120,6 +120,14 @@ def consul():
         # que teste que falha.
         for sessao in cliente.sessoes():
             cliente.destruir_sessao(sessao["ID"])
+        # Registros de AGENTE também vazam entre testes, e por um caminho
+        # menos óbvio: a thread de eleição pode re-registrar o serviço depois
+        # de `parar()` já ter desregistrado, porque ela estava no meio de uma
+        # consulta bloqueante. O resíduo faz `resolver_lider` encontrar um
+        # líder que não existe mais, e o teste de "sem coordenador nenhum"
+        # passa a falhar — não por defeito, por sujeira.
+        for nome_servico in list(cliente.servicos_do_agente()):
+            cliente.desregistrar_servico(nome_servico)
         cliente.kv_remover("minigrid", recursivo=True)
     except Exception as erro:
         pytest.skip(
