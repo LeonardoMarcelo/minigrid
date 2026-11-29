@@ -6,13 +6,23 @@ com pausas, para a gravação sair sem digitação ao vivo.
 
 **Duração alvo:** 6 a 8 minutos.
 
+Todos os comandos deste roteiro rodam **dentro da EC2-A**, em `/opt/minigrid`,
+alcançada por `aws ssm start-session --target <id>`. Não há porta 22 aberta
+neste projeto, e isso é parte do que se mostra.
+
 ## Antes de gravar
 
 ```bash
 ./scripts/preflight.sh          # ambiente em ordem
 ./scripts/ligar.sh              # instâncias de pé, imprime as URLs
+./scripts/gerar-tarefa-jvm.sh   # produz minigrid/tarefas_exemplo/MonteCarloPi.jar
 ./scripts/demo.sh --sem-pausa   # ensaio: confirma que tudo passa
 ```
+
+> O `gerar-tarefa-jvm.sh` é obrigatório antes da cena 3: o `.jar` da tarefa não
+> é versionado, e sem ele a submissão JVM falha com arquivo inexistente. Ele é
+> separado do `.jar` do *worker* de propósito — um é a tarefa que viaja na
+> mensagem, o outro é a infraestrutura que a executa.
 
 **Janelas a deixar abertas**, lado a lado:
 
@@ -23,6 +33,9 @@ com pausas, para a gravação sair sem digitação ao vivo.
 | 3 | navegador no **Consul** `http://<ip>:8500/ui/dc1/services` |
 | 4 | navegador no **RabbitMQ** `http://<ip>:15672/#/queues` |
 
+> As três interfaces só respondem para os IPs em `ips_permitidos`. Se a tela
+> ficar branca, é o security group fazendo o trabalho dele — e o seu IP mudou.
+
 ---
 
 ## Cena 1 — inicialização e registro no serviço de nomes
@@ -30,8 +43,10 @@ com pausas, para a gravação sair sem digitação ao vivo.
 > *"Os componentes do MiniGrid sobem com um único comando. Esta é a exigência
 > do requisito G: um arquivo `docker-compose.yml`, um `docker compose up`."*
 
+Na EC2-A o `user-data` já subiu tudo no *boot*. Para mostrar o comando sendo o
+comando, basta reexibir o estado:
+
 ```bash
-docker compose up -d --wait
 docker compose ps
 ```
 
@@ -85,6 +100,11 @@ docker compose run --rm cliente acompanhar $ID
 **Mostrar:** o painel, a linha da tarefa indo de `recebida` a `em_execucao`
 com a barra de progresso avançando.
 
+> Vale uma frase sobre o cliente, se houver tempo: *"e note que eu nunca passei
+> endereço de coordenador nenhum para este comando — só o serviço de nomes. É a
+> transparência de localização, e há um teste que verifica literalmente a
+> assinatura da fachada para garantir que ela não aceite um endereço."*
+
 ---
 
 ## Cena 3 — dois tipos de ambiente virtualizado
@@ -130,20 +150,50 @@ uname -m           # aarch64
 docker compose run --rm cliente submeter /tarefas/MonteCarloPi.jar --runtime jvm
 ```
 
+> O ponto de entrada não precisa ser informado: com `--runtime jvm` o cliente
+> usa `br.minigrid.tarefas.MonteCarloPi`. E o `.jar` é lido como **bytes e
+> codificado em base64**, não como texto — um detalhe que custou um defeito
+> para aparecer.
+
 **Mostrar:** RabbitMQ, fila `minigrid.tarefas.jvm.qualquer` com **1 mensagem
 esperando**. A tarefa foi aceita e está na fila; ninguém a executa ainda.
 
-> *"A tarefa está aceita, na fila, esperando. Agora ligo o trabalhador JVM."*
+> *"A tarefa está aceita, na fila, esperando. Isto é o oposto de ser recusada:
+> uma grade que rejeitasse trabalho por falta de nó adequado não teria
+> desacoplamento no tempo nenhum. Agora ligo o trabalhador JVM."*
 
 ```bash
 sudo systemctl start minigrid-worker-jvm      # na EC2-B
 ```
 
+> A unidade já vem instalada e habilitada pelo `user-data`, mas **não
+> iniciada** — justamente para esta cena existir. Fora da AWS, o equivalente é
+> `./scripts/iniciar-worker-jvm.sh`.
+
 **Mostrar:** Consul, o nó `trabalhador-jvm-...` aparecendo com
 `ambiente=jvm`; e o painel, a tarefa saindo de `recebida` para `concluida`.
 
 > *"O sistema o absorveu sozinho. Ninguém reconfigurou nada, ninguém reiniciou
-> nada."*
+> nada. E não é um caso especial no código: trabalhadores são consumidores de
+> fila, e o sistema nunca consulta uma lista de nós para decidir se aceita uma
+> tarefa."*
+
+Se sobrar tempo, a tabela de comparação dos três ambientes, com números medidos
+nesta infraestrutura:
+
+```bash
+./scripts/medir-ambientes.sh
+```
+
+| Ambiente | O que a máquina virtual imita | Tempo medido |
+|---|---|---|
+| Contêiner `aarch64` nativo | chamadas de sistema do Linux | **0,253 s** |
+| Contêiner `x86_64` sob QEMU | as mesmas chamadas, outra ISA | **0,341 s** |
+| JVM | um conjunto de instruções abstrato | **0,032 s** |
+
+> *"A JVM é a mais rápida aqui porque o JIT compila o laço aritmético para
+> código nativo. O contêiner emulado é o mais lento, e a diferença é o preço da
+> tradução de instruções — não da virtualização em si."*
 
 ---
 
@@ -166,7 +216,9 @@ curl -s "http://localhost:8500/v1/kv/minigrid/checkpoints/$ID?raw=true" | jq
 
 > *"Este é o checkpoint. Note que não há um único número de ponto flutuante
 > aqui: o progresso é string decimal, e os contadores são inteiros. É essa
-> disciplina que permite retomar em outra arquitetura."*
+> disciplina que permite retomar em outra arquitetura — e ela não é só
+> convenção: há validação que recusa `float` e `tuple` na hora de GRAVAR, nos
+> dois lados, no Python e no Java."*
 
 ```bash
 docker stop minigrid-trabalhador
@@ -175,7 +227,9 @@ docker stop minigrid-trabalhador
 **Mostrar:** painel, o estado indo para **`migrada`** (amarelo).
 
 > *"O trabalhador recebeu SIGTERM. Antes de sair, ele cancelou o consumo,
-> publicou `migrada` e devolveu a tarefa à fila com o checkpoint."*
+> publicou `migrada` e devolveu a tarefa à fila com o checkpoint. A ordem
+> importa: cancelar o consumo primeiro é o que impede o broker de devolver a
+> tarefa ao nó que está morrendo."*
 
 ```bash
 docker start minigrid-trabalhador
@@ -195,6 +249,12 @@ docker compose run --rm cliente resultado $ID
 > *"E o resultado é idêntico ao de uma execução sem interrupção. Migrar não
 > trocou correção por disponibilidade."*
 
+> **Este é um dos três gatilhos.** Se houver tempo, vale dizer os outros dois em
+> uma frase: *"além do desligamento ordenado, a migração também dispara por
+> morte abrupta do nó — aí quem devolve a tarefa é o broker, e um vigia no
+> coordenador publica o evento — e por sobrecarga, quando o detector lê o
+> `cpu.max` do cgroup e o trabalhador pede para ser substituído."*
+
 ---
 
 ## Cena 5 — eleição de novo coordenador
@@ -202,7 +262,7 @@ docker compose run --rm cliente resultado $ID
 > *"Por último, o requisito F. Vou matar a réplica principal do coordenador."*
 
 ```bash
-curl -s http://localhost:8500/v1/kv/minigrid/lider/endereco?raw=true | jq
+curl -s http://localhost:8500/v1/kv/minigrid/lider/endereco?raw=true
 docker stop minigrid-coordenador-1
 ```
 
@@ -219,9 +279,11 @@ desaparece.
 watch -n1 'curl -s http://localhost:8500/v1/kv/minigrid/lider/endereco?raw=true'
 ```
 
-> *"Medimos esse prazo: cerca de 25 segundos. E o número tem história — o
-> documento de design prometia 20, até descobrirmos que o Consul aplica até o
-> dobro do TTL como margem antes de invalidar a sessão."*
+> *"Medimos esse prazo: 25,5 segundos, decompostos em 20,1 até o lock ser
+> liberado e 2,2 até o standby adquiri-lo. E o número tem história — o documento
+> de design prometia 20, até descobrirmos que o Consul aplica até o DOBRO do TTL
+> como margem antes de invalidar a sessão. A primeira versão do laço levava 33
+> segundos porque desperdiçava uma janela inteira de consulta bloqueante."*
 
 **Mostrar:** painel, `coordenador-2` agora marcado **LÍDER**.
 
@@ -245,7 +307,10 @@ docker compose run --rm cliente submeter /tarefas/contar_primos.py \
 **Mostrar por último:** o painel com a aba "Chamadas interceptadas".
 
 > *"E tudo isso foi medido pelo interceptador do middleware: método, origem e
-> tempo de resposta de cada chamada que atravessou o sistema."*
+> tempo de resposta de cada chamada que atravessou o sistema. O painel é outro
+> processo e não enxerga a memória do coordenador — então cada registro viaja
+> até aqui pela própria exchange de eventos. O requisito do interceptador
+> servindo ao requisito da publicação e assinatura."*
 
 ```bash
 ./scripts/desligar.sh      # desligar na frente da câmera
@@ -259,10 +324,24 @@ docker compose run --rm cliente submeter /tarefas/contar_primos.py \
 ## Conferir antes de enviar
 
 - [ ] As cinco cenas aparecem, na ordem
+- [ ] O `.jar` da tarefa foi gerado **antes** de gravar
 - [ ] O `uname -m` do nó ARM está **legível** na tela
+- [ ] A fila `jvm` aparece com mensagem **esperando**, antes de o worker subir
 - [ ] O estado `migrada` aparece no painel
 - [ ] O progresso **não** volta a zero depois da migração
+- [ ] O checkpoint na tela **não** tem ponto flutuante
 - [ ] A troca de líder aparece no painel
 - [ ] O cliente submete com sucesso **depois** da troca
-- [ ] Nenhuma credencial aparece na tela (confira o `.env` e os logs)
 - [ ] As instâncias foram desligadas ao fim
+
+### Nada sensível na tela
+
+Esta é a conferência que não dá para refazer depois de publicar o vídeo:
+
+- [ ] Nenhum `cat .env` e nenhum log com `S3_SECRET_KEY` ou senha do RabbitMQ
+- [ ] O **ID da conta AWS** não aparece — ele vaza fácil em `terraform output`,
+      em ARNs de role e no prompt de alguns shells
+- [ ] Nenhum **IP de integrante** visível no `terraform.tfvars`, no
+      `local.auto.tfvars` ou no security group aberto no console
+- [ ] Se o console da AWS aparecer, o canto superior direito mostra conta e
+      usuário — recorte, ou não mostre o console
