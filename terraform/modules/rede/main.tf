@@ -75,8 +75,13 @@ resource "aws_route_table_association" "publica" {
 # ---------------------------------------------------------------------------
 
 resource "aws_security_group" "minigrid" {
-  name        = "${var.prefixo}-sg"
-  description = "MiniGrid: inspeção restrita por IP, tráfego interno livre, sem SSH"
+  name = "${var.prefixo}-sg"
+  # SEM ACENTO, e nao e preferencia de estilo: a API da EC2 recusa
+  # descricao de security group com caractere fora de ASCII
+  # ("Character sets beyond ASCII are not supported"). O `terraform validate`
+  # nao pega isso — e um limite da API, nao da sintaxe. Descoberto no primeiro
+  # apply real.
+  description = "MiniGrid: sem porta aberta para a internet, trafego interno livre, sem SSH"
   vpc_id      = aws_vpc.esta.id
 
   tags = { Name = "${var.prefixo}-sg" }
@@ -91,7 +96,7 @@ resource "aws_vpc_security_group_ingress_rule" "inspecao" {
   }
 
   security_group_id = aws_security_group.minigrid.id
-  description       = "inspeção na porta ${each.value.porta} a partir de ${each.value.cidr}"
+  description       = "inspecao na porta ${each.value.porta} a partir de ${each.value.cidr}"
   cidr_ipv4         = each.value.cidr
   from_port         = each.value.porta
   to_port           = each.value.porta
@@ -100,14 +105,14 @@ resource "aws_vpc_security_group_ingress_rule" "inspecao" {
 
 resource "aws_vpc_security_group_ingress_rule" "interno" {
   security_group_id            = aws_security_group.minigrid.id
-  description                  = "tráfego entre as instâncias do MiniGrid"
+  description                  = "trafego entre as instancias do MiniGrid"
   referenced_security_group_id = aws_security_group.minigrid.id
   ip_protocol                  = "-1"
 }
 
 resource "aws_vpc_security_group_egress_rule" "saida" {
   security_group_id = aws_security_group.minigrid.id
-  description       = "saída para ECR, repositórios de pacote e API do SSM"
+  description       = "saida para ECR, repositorios de pacote e API do SSM"
   cidr_ipv4         = "0.0.0.0/0"
   ip_protocol       = "-1"
 }
