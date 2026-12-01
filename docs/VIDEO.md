@@ -18,7 +18,7 @@ neste projeto, e isso é parte do que se mostra.
 
 ```bash
 ./scripts/preflight.sh          # ambiente em ordem
-./scripts/ligar.sh              # instâncias de pé, imprime as URLs
+./scripts/ligar.sh              # instâncias de pé, imprime os comandos de túnel
 ./scripts/gerar-tarefa-jvm.sh   # produz minigrid/tarefas_exemplo/MonteCarloPi.jar
 ./scripts/demo.sh --sem-pausa   # ensaio: confirma que tudo passa
 ```
@@ -28,17 +28,47 @@ neste projeto, e isso é parte do que se mostra.
 > separado do `.jar` do *worker* de propósito — um é a tarefa que viaja na
 > mensagem, o outro é a infraestrutura que a executa.
 
-**Janelas a deixar abertas**, lado a lado:
+### Os três túneis, antes de qualquer coisa
+
+**As interfaces não têm URL pública.** O security group não abre porta nenhuma
+para a internet: o Consul não tem autenticação e a interface do RabbitMQ usa
+credencial de desenvolvimento, então deixá-los alcançáveis daria, a um endereço
+comprometido, leitura e escrita no estado das tarefas.
+
+O acesso é por túnel do SSM, que autentica pelo IAM. Abra **três terminais** e
+deixe um comando rodando em cada um — eles não devolvem o prompt:
+
+```bash
+ID=<id-da-ec2-a>    # ./scripts/ligar.sh imprime
+
+# terminal A — painel
+aws ssm start-session --target $ID --document-name AWS-StartPortForwardingSession \
+  --parameters '{"portNumber":["8080"],"localPortNumber":["8080"]}'
+
+# terminal B — Consul
+aws ssm start-session --target $ID --document-name AWS-StartPortForwardingSession \
+  --parameters '{"portNumber":["8500"],"localPortNumber":["8500"]}'
+
+# terminal C — RabbitMQ
+aws ssm start-session --target $ID --document-name AWS-StartPortForwardingSession \
+  --parameters '{"portNumber":["15672"],"localPortNumber":["15672"]}'
+```
+
+**Janelas a deixar abertas** para gravar, lado a lado:
 
 | Janela | Conteúdo |
 |---|---|
-| 1 | terminal com o cliente |
-| 2 | navegador no **painel** `http://<ip>:8080` |
-| 3 | navegador no **Consul** `http://<ip>:8500/ui/dc1/services` |
-| 4 | navegador no **RabbitMQ** `http://<ip>:15672/#/queues` |
+| 1 | terminal com o cliente, dentro da EC2-A (`aws ssm start-session --target $ID`, depois `sudo -i && cd /opt/minigrid`) |
+| 2 | navegador no **painel** `http://localhost:8080` |
+| 3 | navegador no **Consul** `http://localhost:8500/ui/dc1/services` |
+| 4 | navegador no **RabbitMQ** `http://localhost:15672/#/queues` |
 
-> As três interfaces só respondem para os IPs em `ips_permitidos`. Se a tela
-> ficar branca, é o security group fazendo o trabalho dele — e o seu IP mudou.
+> Se uma aba não carregar, o túnel daquela porta caiu — o SSM encerra sessão
+> ociosa. Rode o comando do terminal correspondente de novo.
+
+> **Efeito colateral bom para a gravação:** como tudo aparece como
+> `localhost`, nenhum IP público entra em cena. Um problema menos na lista de
+> dados sensíveis no fim deste roteiro.
 
 ---
 
@@ -62,8 +92,14 @@ terraform output
 > anterior, o gratuito, já tinha armado as guardas de custo — o alarme existe
 > antes de haver o que gastar."*
 
-**Mostrar:** o `terraform output` com as URLs do painel, do Consul e do
-RabbitMQ, e o custo por hora que ele imprime.
+**Mostrar:** o `terraform output`, que imprime os **comandos de túnel** para
+o painel, o Consul e o RabbitMQ — e o custo por hora.
+
+> Vale uma frase sobre isso, porque é decisão de desenho e não detalhe de
+> operação: *"note que não há URL pública nenhuma. O security group não abre
+> porta para a internet, porque o Consul deste projeto não tem autenticação —
+> quem chegasse à porta 8500 teria escrita no estado das tarefas. O acesso é por
+> túnel, autenticado pelo IAM."*
 
 **Segundo, os componentes.** Entre na EC2-A e suba a composição:
 
@@ -198,6 +234,15 @@ sudo systemctl start minigrid-worker-jvm      # na EC2-B
 > A unidade já vem instalada e habilitada pelo `user-data`, mas **não
 > iniciada** — justamente para esta cena existir. Fora da AWS, o equivalente é
 > `./scripts/iniciar-worker-jvm.sh`.
+>
+> **Confira antes de gravar:** habilitada significa que ela sobe sozinha se a
+> instância reiniciar. Se você religou a EC2-B entre o ensaio e a gravação, o
+> worker já está no ar e a cena perde o sentido. Rode na EC2-B:
+>
+> ```bash
+> sudo systemctl status minigrid-worker-jvm   # tem de estar inactive
+> sudo systemctl stop   minigrid-worker-jvm   # se estiver rodando
+> ```
 
 **Mostrar:** Consul, o nó `trabalhador-jvm-...` aparecendo com
 `ambiente=jvm`; e o painel, a tarefa saindo de `recebida` para `concluida`.
@@ -492,10 +537,21 @@ curto que a legenda, há fala sem imagem — regere com os `--cena` corretos.
 
 Esta é a conferência que não dá para refazer depois de publicar o vídeo:
 
-- [ ] Nenhum `cat .env` e nenhum log com `S3_SECRET_KEY` ou senha do RabbitMQ
-- [ ] O **ID da conta AWS** não aparece — ele vaza fácil em `terraform output`,
-      em ARNs de role e no prompt de alguns shells
-- [ ] Nenhum **IP de integrante** visível no `terraform.tfvars`, no
-      `local.auto.tfvars` ou no security group aberto no console
+- [ ] Nenhum `cat .env` e nenhum log com `S3_SECRET_KEY` ou senha do RabbitMQ.
+      **É a única credencial de verdade que a gravação pode alcançar** — o
+      resto são valores de desenvolvimento ou identificadores
+- [ ] O **ID da conta AWS** não aparece. A cena 1 é a de risco: o
+      `terraform output` imprime `registro_ecr` e `urls_ecr`, e **o endereço do
+      ECR contém o número da conta** (`<conta>.dkr.ecr.us-east-1...`). Se quiser
+      mostrar o output, use `terraform output como_inspecionar` em vez do
+      `terraform output` sem argumento
 - [ ] Se o console da AWS aparecer, o canto superior direito mostra conta e
       usuário — recorte, ou não mostre o console
+- [ ] O prompt do seu shell não revela nome de usuário ou máquina que você não
+      queira publicar
+
+> **O que deixou de ser problema:** não há mais IP público em cena. As três
+> interfaces são acessadas por túnel e aparecem como `localhost`, e a lista
+> `ips_permitidos` está vazia porque nenhuma porta é aberta para a internet.
+> Antes, o IP da instância aparecia na barra de endereço de três abas e o IP de
+> casa de cada integrante estava no `local.auto.tfvars`.

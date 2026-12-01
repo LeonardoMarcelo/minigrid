@@ -109,30 +109,27 @@ público.
 
 ### 3. Infraestrutura
 
-Os dois valores que são seus — o IP e o e-mail — vão num arquivo **local**,
-que o `.gitignore` cobre:
+Um único valor é seu — o e-mail do alarme de orçamento — e ele vai num arquivo
+**local**, que o `.gitignore` cobre:
 
 ```bash
 cd terraform/environments/demo
-cat > local.auto.tfvars <<FIM
-ips_permitidos = ["$(curl -s ifconfig.me)/32"]
-email_alerta   = "voce@exemplo.com"
-FIM
+echo 'email_alerta = "voce@exemplo.com"' > local.auto.tfvars
 ```
 
-O Terraform carrega qualquer `*.auto.tfvars` sozinho, e esses valores
-sobrepõem os de `terraform.tfvars`. O arquivo versionado fica sem os dois
-**de propósito**: cada IP é o endereço de casa de alguém, este repositório é
-público, e o security group abre Consul e RabbitMQ — que não têm autenticação
-— justamente para esses endereços. Publicar a lista diria a um estranho
-exatamente quais IPs alcançam um Consul sem senha.
+O Terraform carrega qualquer `*.auto.tfvars` sozinho. O arquivo versionado fica
+sem o e-mail **de propósito**: endereço em repositório público vira alvo de
+varredura. E a variável é obrigatória, porque sem ela o alarme não teria para
+onde avisar — num crédito de US$ 50, é ele que fala antes da fatura.
 
-As duas variáveis são obrigatórias: sem o `email_alerta` o alarme de orçamento
-não teria para onde avisar, e num crédito de US$ 50 é ele que avisa antes da
-fatura. Se faltar, o `apply` para e diz qual falta.
-
-> Não use `0.0.0.0/0`. Há validação no Terraform que recusa, pelo mesmo
-> motivo.
+> **Não informe `ips_permitidos`.** Ele existe, mas o padrão é a lista VAZIA, e
+> é assim que deve ficar: nenhuma porta é aberta para a internet, e o acesso às
+> interfaces é por túnel do SSM (ver o passo 4). O Consul não tem autenticação
+> neste projeto — abrir a porta 8500, mesmo para um IP só, daria a um endereço
+> comprometido escrita no estado das tarefas.
+>
+> Como efeito, nenhum IP de casa precisa virar segredo do GitHub nem aparecer
+> no plano que o CI comenta em pull request público.
 
 ```bash
 cd terraform/environments/demo
@@ -151,23 +148,39 @@ antes de haver o que gastar.
 
 ### 4. Usar
 
-O `terraform output` imprime as URLs. O sistema já está no ar — o `user-data`
-rodou `docker compose up -d` sozinho.
+O sistema já está no ar — o `user-data` rodou `docker compose up -d` sozinho.
 
 ```bash
-./scripts/ligar.sh      # religa depois de um desligamento, com as URLs
+./scripts/ligar.sh      # religa após desligamento e imprime os túneis prontos
 ```
 
-| Interface | Para quê |
-|---|---|
-| `http://<ip>:8080` | painel: tarefas, trabalhadores, líder, chamadas interceptadas |
-| `http://<ip>:8500` | Consul: registro dos nós e lock de liderança |
-| `http://<ip>:15672` | RabbitMQ: as filas (minigrid / minigrid) |
+**Não há URL pública, de propósito.** O security group não abre porta nenhuma
+para a internet: o Consul não tem autenticação neste projeto e a interface do
+RabbitMQ usa credencial de desenvolvimento, então deixá-los alcançáveis — mesmo
+restritos a uma lista de IPs — daria a um endereço comprometido leitura e
+escrita no estado das tarefas, nos checkpoints e no lock de liderança.
 
-Submeter uma tarefa, de dentro da EC2-A via SSM Session Manager:
+O acesso é por **túnel do SSM**, que autentica pelo IAM e trafega cifrado. Um
+terminal por interface, deixando o comando rodando:
+
+```bash
+ID=<id-da-ec2-a>    # ./scripts/ligar.sh imprime
+
+aws ssm start-session --target $ID --document-name AWS-StartPortForwardingSession \
+  --parameters '{"portNumber":["8080"],"localPortNumber":["8080"]}'   # painel
+```
+
+| Com o túnel aberto | Para quê |
+|---|---|
+| `http://localhost:8080` | painel: tarefas, trabalhadores, líder, chamadas interceptadas |
+| `http://localhost:8500` | Consul: registro dos nós e lock de liderança |
+| `http://localhost:15672` | RabbitMQ: as filas |
+
+Submeter uma tarefa, de dentro da EC2-A:
 
 ```bash
 aws ssm start-session --target <id-da-instancia>
+sudo -i                 # o Session Manager entra como ssm-user, fora do grupo docker
 cd /opt/minigrid
 
 docker compose run --rm cliente submeter /tarefas/monte_carlo_pi.py \
@@ -177,19 +190,17 @@ docker compose run --rm cliente acompanhar <id>
 docker compose run --rm cliente trabalhadores
 ```
 
-Do seu laptop, por túnel SSM:
-
-```bash
-aws ssm start-session --target <id> \
-  --document-name AWS-StartPortForwardingSession \
-  --parameters '{"portNumber":["8500"],"localPortNumber":["8500"]}'
-```
-
 ### 5. O trabalhador na JVM
 
 O requisito G exige que o ambiente virtual que **não** é contêiner seja
-iniciado por script. Na EC2-B ele está instalado como serviço, desabilitado de
-propósito:
+iniciado por script. Na EC2-B ele está instalado como serviço e **habilitado,
+mas não iniciado** neste boot — a distinção importa: `enable` sem `--now`.
+
+Por que não "desabilitado", como este README dizia antes: habilitado significa
+que ele **sobe sozinho se a instância reiniciar**. Então, se você religar a
+EC2-B entre o ensaio e a gravação, precisa de um `sudo systemctl stop
+minigrid-worker-jvm` antes, ou a cena 3 — que depende de o sistema funcionar
+*antes* de o worker existir — já estará com ele no ar.
 
 ```bash
 sudo systemctl start minigrid-worker-jvm      # na EC2-B
@@ -258,8 +269,9 @@ Cada integrante precisa de:
    canal privado; o ID não está neste repositório porque ele é público. Peça
    um usuário IAM próprio; não compartilhem chave. Os scripts fixam a conta
    em `.conta-aws` no primeiro uso e recusam qualquer outra depois disso.
-3. **O seu IP em `ips_permitidos`** no `terraform.tfvars`, para alcançar as
-   interfaces de inspeção. Descubra com `curl -s ifconfig.me`.
+3. **Nada de IP.** As interfaces de inspeção não têm porta aberta: o acesso é
+   por túnel do SSM, autenticado pelo IAM, e quem tem credencial na conta já
+   consegue abrir. Ver o passo 4.
 
 > ### Apenas UMA pessoa roda `terraform apply`
 >
