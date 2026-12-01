@@ -9,7 +9,7 @@
 #   ./scripts/demo.sh              # todas as cenas
 #   ./scripts/demo.sh --cena 4     # só a migração
 #   ./scripts/demo.sh --sem-pausa  # sem esperar tecla (para conferir que passa)
-#   ./scripts/demo.sh --cena 4 --afinidade amd64   # migração num só terminal
+#   ./scripts/demo.sh --cena 4 --trabalhador-extra # migração num só terminal
 #
 # Cenas, na ordem do enunciado:
 #   1  inicialização e registro dos trabalhadores no serviço de nomes
@@ -26,15 +26,21 @@ cd "$RAIZ"
 
 CENA=""
 PAUSAR="sim"
-# Fixa a arquitetura da tarefa da cena 4. Serve para quem só tem UM terminal:
-# com a afinidade deste host, só o trabalhador local consome a tarefa, e a
-# cena inteira acontece numa sessão. Sem a opção, a tarefa vai para a fila
-# `qualquer` e pode cair no nó da outra instância.
+# Fixa a arquitetura da tarefa da cena 4, impedindo que o nó da outra
+# instância a pegue. Sozinha ela NÃO basta para a cena caber num terminal:
+# a fila de uma arquitetura tem um único consumidor, e religar o mesmo
+# contêiner devolve o MESMO identificador de trabalhador — ou seja, não há
+# migração nenhuma a mostrar. Use junto de `--trabalhador-extra`.
 AFINIDADE=""
+# Sobe um SEGUNDO trabalhador nesta instância, que é o que torna a migração
+# observável num terminal só: dois consumidores da mesma arquitetura, a tarefa
+# sai de um e é retomada pelo outro, com identificador de trabalhador diferente.
+EXTRA="nao"
 while [ $# -gt 0 ]; do
   case "$1" in
-    --cena)      CENA="${2:?}"; shift 2 ;;
-    --afinidade) AFINIDADE="${2:?}"; shift 2 ;;
+    --cena)              CENA="${2:?}"; shift 2 ;;
+    --afinidade)         AFINIDADE="${2:?}"; shift 2 ;;
+    --trabalhador-extra) EXTRA="sim"; shift ;;
     --sem-pausa) PAUSAR="nao"; shift ;;
     -h|--help)   awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' \
                    "${BASH_SOURCE[0]}"; exit 0 ;;
@@ -51,6 +57,27 @@ mostrar_fila() {
   curl -s -u "${RABBITMQ_DEFAULT_USER:-minigrid}:${RABBITMQ_DEFAULT_PASS:-minigrid}" \
     "localhost:15672/api/queues/%2F/$1" \
     | python3 "$RAIZ/scripts/lib/mostrar_fila.py"
+}
+
+# O identificador do trabalhador é `trabalhador-<hostname>-<arquitetura>`, e o
+# hostname padrão de um contêiner é o seu id curto. É essa ponte que permite
+# descobrir QUAL contêiner hospeda o trabalhador que está com a tarefa.
+conteiner_do_trabalhador() {  # $1 = id do trabalhador
+  local alvo="${1#trabalhador-}"
+  alvo="${alvo%-*}"
+  [ -n "$alvo" ] || return 1
+  local c
+  for c in $(docker ps --format '{{.Names}}' | grep '^minigrid-trabalhador' || true); do
+    if [ "$(docker inspect -f '{{.Config.Hostname}}' "$c" 2>/dev/null)" = "$alvo" ]; then
+      echo "$c"
+      return 0
+    fi
+  done
+  return 1
+}
+
+arquitetura_do_cliente() {
+  uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/'
 }
 
 narrar() {
@@ -142,6 +169,24 @@ if quer_cena 4; then
   # TERMINOU em 25 segundos nestas instâncias, antes de dar tempo de matar o
   # trabalhador — a cena não acontecia. Medido na AWS: ~1,6 milhão de
   # amostras por segundo, então 600 milhões dão uns 6 minutos de folga.
+  if [ "$EXTRA" = "sim" ]; then
+    narrar "Subindo um SEGUNDO trabalhador NESTA instância"
+    # `compose run` ignora o `container_name` do serviço, que é o que impede
+    # `--scale`. Dois trabalhadores locais na mesma arquitetura: a migração
+    # acontece entre eles, num terminal só.
+    docker rm -f minigrid-trabalhador-extra >/dev/null 2>&1 || true
+    docker compose run -d --no-deps --name minigrid-trabalhador-extra \
+      trabalhador >/dev/null 2>&1 \
+      || aviso "não subiu o trabalhador extra; a cena segue com um só"
+    # Fixa a arquitetura para o nó da OUTRA instância não roubar a tarefa.
+    AFINIDADE="${AFINIDADE:-$(arquitetura_do_cliente)}"
+    for _ in $(seq 1 15); do
+      [ "$(rodar_cliente trabalhadores 2>/dev/null | grep -c "$(uname -m)")" -ge 2 ] && break
+      sleep 2
+    done
+    rodar_cliente trabalhadores
+  fi
+
   narrar "Submete uma tarefa LONGA (600M amostras, ~6 min) para dar tempo"
   AFIN=()
   [ -n "$AFINIDADE" ] && { AFIN=(--afinidade "$AFINIDADE"); echo "  afinidade fixada: $AFINIDADE"; }
@@ -178,18 +223,23 @@ if quer_cena 4; then
   ARQ="$(ler_campo arquitetura)"
   ok "executando em: $TRAB  ($ARQ)"
 
-  if [ "$ARQ" = "$(uname -m)" ]; then
-    narrar "DESLIGANDO o trabalhador local ($ARQ) — docker stop"
-    docker stop minigrid-trabalhador >/dev/null
+  # Acha o contêiner pela IDENTIDADE do trabalhador, não pela arquitetura.
+  # Comparar arquitetura acertava por acidente quando havia um nó por
+  # arquitetura, e erraria com dois na mesma — que é justamente o arranjo de
+  # `--trabalhador-extra`.
+  ALVO="$(conteiner_do_trabalhador "$TRAB" || true)"
+
+  if [ -n "$ALVO" ]; then
+    narrar "DESLIGANDO o trabalhador que executa a tarefa: $ALVO"
+    docker stop "$ALVO" >/dev/null
     ok "parado. A tarefa voltou à fila COM o checkpoint."
   else
-    aviso "a tarefa caiu no nó $ARQ, que roda na OUTRA instância."
+    aviso "o trabalhador $TRAB não está nesta instância (é o nó $ARQ)."
     echo "  Abra a segunda sessão SSM — o roteiro pede as duas — e rode LÁ:"
     echo "    docker stop minigrid-trabalhador-arm64"
     echo
-    echo "  Se você só tem um terminal, cancele e rode fixando a arquitetura"
-    echo "  deste host, que só o trabalhador local consome:"
-    echo "    ./scripts/demo.sh --cena 4 --afinidade $(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"
+    echo "  Ou cancele e rode num terminal só, com um segundo trabalhador local:"
+    echo "    ./scripts/demo.sh --cena 4 --trabalhador-extra"
     narrar "Pare o contêiner na outra instância e pressione enter"
   fi
 
@@ -208,8 +258,13 @@ if quer_cena 4; then
   # e dizer que houve seria o pior defeito possível num roteiro de avaliação.
   if [ -z "$NOVO_TRAB" ] || [ "$NOVO_TRAB" = "$TRAB" ]; then
     aviso "nenhuma migração observada: segue o mesmo trabalhador ($TRAB)."
-    echo "  O trabalhador que executava a tarefa não foi desligado. Desligue-o"
-    echo "  e rode esta cena de novo — não há o que mostrar sem isso."
+    echo "  Duas causas possíveis, e vale distinguir:"
+    echo "   1. o trabalhador que executava a tarefa não foi desligado; ou"
+    echo "   2. foi, mas NÃO havia outro consumidor apto a retomá-la — e aí ela"
+    echo "      esperou na fila até este mesmo contêiner voltar, com o mesmo"
+    echo "      identificador. A tarefa sobreviveu, mas migração não houve."
+    echo "  Para a cena acontecer num terminal só, rode:"
+    echo "    ./scripts/demo.sh --cena 4 --trabalhador-extra"
   else
     ok "MIGROU: $TRAB -> $NOVO_TRAB, retomando no progresso $PROG"
     echo "  O identificador da tarefa não mudou, e o progresso não voltou a zero."
@@ -220,8 +275,9 @@ if quer_cena 4; then
     fi
   fi
 
-  narrar "Religando o trabalhador parado"
+  narrar "Religando o trabalhador parado e removendo o extra"
   docker start minigrid-trabalhador >/dev/null 2>&1 || true
+  docker rm -f minigrid-trabalhador-extra >/dev/null 2>&1 || true
 fi
 
 if quer_cena 5; then
