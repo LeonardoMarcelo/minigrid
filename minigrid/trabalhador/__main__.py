@@ -54,7 +54,13 @@ def main() -> int:
         armazem,
         identidade,
         limite_tarefa_s=int(os.environ.get("LIMITE_TAREFA_SEGUNDOS", "300")),
-        detector=DetectorSobrecarga(float(os.environ.get("LIMIAR_SOBRECARGA", "2.0"))),
+        detector=DetectorSobrecarga(
+            float(os.environ.get("LIMIAR_SOBRECARGA", "2.0")),
+            # Janela entre pedidos de migração por sobrecarga. Sem ela o
+            # gatilho vira laço quando este é o único nó apto — ver o
+            # docstring de `sobrecarga.py`, com o que foi medido.
+            float(os.environ.get("ESPERA_SOBRECARGA", "60")),
+        ),
     )
     trabalhador.anunciar_catalogo()
 

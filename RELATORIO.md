@@ -1062,6 +1062,46 @@ AWS deram 20 s e 23 s. O TTL da sessão é 10 s e o Consul aplica até o dobro c
 margem, então a faixa real é de 20 a 25 s, e é isso que o roteiro, o script e a
 legenda dizem agora. Um número único medido uma vez não é uma medição.
 
+**44. O terceiro gatilho de migração virava laço, e isto é o achado mais sério
+da entrega.** Encontrado nos logs do trabalhador na AWS, durante o ensaio do
+roteiro: **8532 entregas da mesma mensagem** numa fila com três publicações.
+
+```
+devolvendo tarefa 75664e... à fila: carga por CPU acima de 2.0
+tarefa 75664e... retomada de 0.74 (escrito por trabalhador-07dce...)
+devolvendo tarefa 75664e... à fila: carga por CPU acima de 2.0
+tarefa 75664e... retomada de 0.74 (escrito por trabalhador-07dce...)
+   ... a cada ~90 ms, indefinidamente
+```
+
+O gatilho de sobrecarga devolvia a tarefa à fila; o **mesmo** trabalhador — o
+único consumidor apto — pegava de volta em noventa milissegundos; a carga
+seguia acima do limiar porque nada havia mudado; e devolvia outra vez. O nó
+queimava CPU em ida e volta de checkpoint em vez de executar, o que alimentava
+a própria carga alta que disparava o gatilho. A tarefa não estava perdida e o
+progresso não regredia, mas convergia a passo de lesma e o nó ficava inútil.
+
+O diagnóstico corrige um raciocínio que estava errado desde o projeto:
+devolver trabalho só ajuda se houver **outro** nó para pegá-lo, e o trabalhador
+não tem como saber se há. O código já tinha esse instinto para falha de código
+— "falha de CÓDIGO não se resolve reentregando: a mensagem é confirmada para a
+tarefa não voltar à fila e morrer em laço" — e não o aplicou aqui.
+
+A defesa possível é temporal: pedir migração no máximo uma vez por janela
+(`ESPERA_SOBRECARGA`, 60 s por omissão). Se ninguém assumiu naquele intervalo,
+executar aqui, mesmo saturado, é melhor que ricochetear. Medido por sabotagem:
+removendo a janela, o teste do laço falha no segundo pedido.
+
+**45. A fixture do cliente esperava na barreira errada.** O teste do standby
+passou seis de seis vezes isolado e falhou na suíte completa, em
+`resolver_lider`, com "nenhum líder". A fixture esperava `eleicao.sou_lider()`
+— o que a réplica **acredita**, tendo o lock em mãos — e o código sob teste
+pergunta ao **Consul**, por serviço e tag, cuja visão depende de o check de TTL
+passar e de a tag propagar no catálogo. São duas verdades com atrasos
+diferentes; esperar numa e consultar a outra é uma corrida, e sob a carga da
+suíte inteira ela se manifesta. A fixture passou a esperar pela mesma pergunta
+que o código faz.
+
 Também ficaram sem correção, com o risco declarado: a ausência de
 `check-and-set` nas escritas do KV (duas réplicas materializam, e a última a
 escrever vence, podendo regredir o estado exibido); o campo `tentativas`, que a

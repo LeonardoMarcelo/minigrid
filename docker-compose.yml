@@ -218,6 +218,7 @@ services:
       <<: *ambiente_comum
       RUNTIMES: python,legado
       LIMIAR_SOBRECARGA: ${LIMIAR_SOBRECARGA:-2.0}
+      ESPERA_SOBRECARGA: ${ESPERA_SOBRECARGA:-60}
       LIMITE_TAREFA_SEGUNDOS: ${LIMITE_TAREFA_SEGUNDOS:-300}
     depends_on:
       consul: { condition: service_healthy }

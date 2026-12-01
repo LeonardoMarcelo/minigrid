@@ -419,3 +419,71 @@ def test_carga_por_cpu_divide_pelas_cpus_do_cgroup():
     assert detector._cpus > 0
     esperado = os.getloadavg()[0] / detector._cpus
     assert abs(detector.carga_por_cpu() - esperado) < 1e-9
+
+
+# ---------------------------------------------------------------------------
+# O terceiro gatilho não pode virar laço.
+#
+# Medido na AWS, em `docker compose logs trabalhador`, 8532 entregas da MESMA
+# mensagem numa fila com 3 publicações:
+#
+#   devolvendo tarefa 75664e... à fila: carga por CPU acima de 2.0
+#   tarefa 75664e... retomada de 0.74
+#   devolvendo tarefa 75664e... à fila: carga por CPU acima de 2.0
+#   tarefa 75664e... retomada de 0.74
+#   ... (a cada ~90ms, indefinidamente)
+#
+# O gatilho de sobrecarga devolve a tarefa à fila; o MESMO trabalhador — que
+# era o único consumidor apto — a pega de volta; a carga segue alta porque
+# nada mudou; e devolve outra vez. O nó queima CPU em ida e volta de
+# checkpoint em vez de executar, e a carga alta se autoalimenta.
+#
+# Devolver trabalho só ajuda se houver OUTRO nó para pegá-lo. Como o
+# trabalhador não tem como saber disso, a defesa é temporal: depois de pedir
+# migração uma vez, ele espera antes de pedir de novo. Se ninguém assumiu
+# naquela janela, executar aqui é melhor que ricochetear.
+
+
+def test_sobrecarga_nao_pede_migracao_em_laco():
+    """Dois pedidos seguidos, com a carga sempre alta, viram um só."""
+    from minigrid.trabalhador.sobrecarga import DetectorSobrecarga
+
+    agora = [1000.0]
+    # `limiar_carga=-1.0` mantém a carga SEMPRE acima do limiar, que é
+    # exatamente a condição do laço observado.
+    detector = DetectorSobrecarga(
+        limiar_carga=-1.0, espera_entre_pedidos=60.0, relogio=lambda: agora[0]
+    )
+
+    assert detector.sobrecarregado(), "o primeiro pedido tem de passar"
+    assert not detector.sobrecarregado(), (
+        "o segundo pedido imediato é o laço: a carga não mudou e devolver de "
+        "novo só ricocheteia a tarefa"
+    )
+
+    agora[0] += 30.0
+    assert not detector.sobrecarregado(), "ainda dentro da janela de espera"
+
+    agora[0] += 31.0
+    assert detector.sobrecarregado(), (
+        "passada a janela, pedir de novo é legítimo: o nó segue saturado e "
+        "pode ter aparecido outro nó capaz de assumir"
+    )
+
+
+def test_sobrecarga_sem_carga_alta_nao_consome_a_janela():
+    """A janela só começa quando um pedido de fato acontece."""
+    from minigrid.trabalhador.sobrecarga import DetectorSobrecarga
+
+    agora = [1000.0]
+    detector = DetectorSobrecarga(
+        limiar_carga=10_000.0, espera_entre_pedidos=60.0, relogio=lambda: agora[0]
+    )
+
+    assert not detector.sobrecarregado()
+    assert not detector.sobrecarregado()
+
+    # Carga sobe acima do limiar: o pedido tem de sair NA HORA, sem esperar
+    # uma janela que nunca foi aberta.
+    detector.limiar = -1.0
+    assert detector.sobrecarregado()

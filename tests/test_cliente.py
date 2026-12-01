@@ -23,6 +23,7 @@ from minigrid.coordenador.materializador import Materializador
 from minigrid.coordenador.servidor import ServicoMiniGrid
 from minigrid.middleware.cliente import MiniGridCliente
 from minigrid.middleware.consul import ClienteConsul
+from minigrid.middleware.descoberta import resolver_lider
 from minigrid.middleware.interceptadores import InterceptadorServidor, RegistroChamadas
 from minigrid.tipos import Afinidade, Estado, ResolucaoFalhou, Runtime, Tarefa
 
@@ -91,6 +92,28 @@ def ambiente(consul, canal, conexao, armazem):
 
     assert esperar_ate(lambda: any(r.eleicao.sou_lider() for r in replicas), limite_s=20), (
         "nenhuma réplica assumiu a liderança"
+    )
+
+    # E esperar pela visão do CONSUL, não só pelo flag local.
+    #
+    # `sou_lider()` é o que a réplica acredita: ela já tem o lock. Mas o
+    # código sob teste não pergunta isso a ela — ele pergunta ao Consul, por
+    # serviço e tag, e essa visão depende do check de TTL passar e da tag
+    # propagar no catálogo. São duas verdades com atrasos diferentes.
+    #
+    # Esperar na primeira e consultar a segunda é uma corrida, e ela se
+    # manifestou: o teste do standby passou 6 de 6 vezes isolado e falhou na
+    # suíte completa, em `resolver_lider`, com "nenhum líder". Sob carga o
+    # catálogo demora mais. A barreira correta é a MESMA pergunta que o
+    # código faz.
+    def consul_ve_o_lider() -> bool:
+        try:
+            return bool(resolver_lider(ClienteConsul(ENDERECO_CONSUL)))
+        except ResolucaoFalhou:
+            return False
+
+    assert esperar_ate(consul_ve_o_lider, limite_s=20), (
+        "a réplica assumiu, mas o Consul não publicou a tag `lider`"
     )
 
     class Ambiente:
