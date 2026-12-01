@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 from conftest import ENDERECO_CONSUL, URL_RABBITMQ, esperar_ate
 from minigrid.middleware import mensageria
 from minigrid.middleware.descoberta import RegistroTrabalhador
-from minigrid.tipos import Estado
+from minigrid.tipos import Estado, Evento
 
 pytestmark = pytest.mark.integracao
 
@@ -224,3 +224,56 @@ def test_o_gancho_de_publicacao_nao_derruba_a_chamada_que_mede():
         )
     )
     assert len(registro.ultimas()) == 1
+
+
+def test_cada_assinante_sse_recebe_TODOS_os_eventos():
+    """Difusão, não balanceamento de carga.
+
+    O painel tinha UMA `asyncio.Queue` compartilhada, e `Queue.get()` entrega
+    cada item a um único consumidor. Com duas abas abertas — o caso da
+    gravação, painel no navegador e no projetor — os eventos se dividiam: uma
+    aba via `em_execucao` e `concluida`, a outra via `migrada`, e nenhuma via a
+    sequência inteira. Fica especialmente ruim porque a tese declarada do
+    módulo é ser a prova de que publicação/assinatura serve a mais de um
+    assinante.
+    """
+    import asyncio
+
+    from minigrid.painel import app as modulo
+
+    async def exercitar():
+        modulo._assinantes.clear()
+        a = modulo._registrar_assinante()
+        b = modulo._registrar_assinante()
+        try:
+            modulo._difundir(Evento(id_tarefa="t1", estado=Estado.EM_EXECUCAO, instante="agora"))
+            modulo._difundir(Evento(id_tarefa="t1", estado=Estado.CONCLUIDA, instante="agora"))
+            de_a = [(await asyncio.wait_for(a.get(), 1)).estado for _ in range(2)]
+            de_b = [(await asyncio.wait_for(b.get(), 1)).estado for _ in range(2)]
+            return de_a, de_b
+        finally:
+            modulo._remover_assinante(a)
+            modulo._remover_assinante(b)
+
+    de_a, de_b = asyncio.run(exercitar())
+    assert de_a == [Estado.EM_EXECUCAO, Estado.CONCLUIDA]
+    assert de_b == [Estado.EM_EXECUCAO, Estado.CONCLUIDA], (
+        "o segundo assinante não recebeu os mesmos eventos: a fila está sendo "
+        "balanceada entre as abas em vez de difundida"
+    )
+
+
+def test_assinante_que_desconecta_e_removido():
+    """Senão cada recarga de página vaza uma fila que ninguém mais lê."""
+    import asyncio
+
+    from minigrid.painel import app as modulo
+
+    async def exercitar():
+        modulo._assinantes.clear()
+        fila = modulo._registrar_assinante()
+        assert len(modulo._assinantes) == 1
+        modulo._remover_assinante(fila)
+        return len(modulo._assinantes)
+
+    assert asyncio.run(exercitar()) == 0

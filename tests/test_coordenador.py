@@ -215,8 +215,16 @@ def test_acompanhar_entrega_em_tempo_real_e_nao_so_no_fim(coordenador):
     parar = threading.Event()
     publicar_ate_entregar(coordenador.canal, id_t, [Estado.EM_EXECUCAO], parar)
     try:
-        primeiro = next(iter(fluxo))
-        assert primeiro.estado == minigrid_pb2.EM_EXECUCAO
+        # O primeiro item agora é o estado JÁ materializado (`recebida`), e
+        # isso é de propósito: com checkpoints espaçados, quem abria o
+        # acompanhamento no meio da execução ficava olhando tela vazia por
+        # minutos, sem saber se a tarefa existia. O que o teste prova continua
+        # sendo o mesmo: chega item ANTES de o fluxo terminar.
+        iterador = iter(fluxo)
+        primeiro = next(iterador)
+        assert primeiro.estado == minigrid_pb2.RECEBIDA
+        # E o evento publicado ao vivo chega em seguida, sem esperar o fim.
+        assert next(iterador).estado == minigrid_pb2.EM_EXECUCAO
     finally:
         parar.set()
         fluxo.cancel()
@@ -283,9 +291,20 @@ def test_obter_resultado_le_do_armazem_de_blobs(coordenador):
 
 
 def test_obter_resultado_de_tarefa_sem_resultado_devolve_not_found(coordenador):
+    """O nome deste teste prometia NOT_FOUND e a asserção verificava o OPOSTO.
+
+    Ele assertava `conteudo == b""`, ou seja, documentava que a chamada
+    devolvia SUCESSO com conteúdo vazio — que é indistinguível de "o resultado
+    é vazio". Quem lesse a lista de testes concluiria que o contrato estava
+    certo. O cliente, por sua vez, gravava um arquivo de zero byte e anunciava
+    "0 bytes gravados" para uma tarefa que nem terminou.
+
+    Agora o nome é verdade.
+    """
     coordenador.consul.kv_escrever(chave_metadados("t8"), {"id_tarefa": "t8"})
-    resposta = coordenador.stub.ObterResultado(minigrid_pb2.Identificador(id_tarefa="t8"))
-    assert resposta.conteudo == b""
+    with pytest.raises(grpc.RpcError) as erro:
+        coordenador.stub.ObterResultado(minigrid_pb2.Identificador(id_tarefa="t8"))
+    assert erro.value.code() == grpc.StatusCode.NOT_FOUND
 
 
 def test_toda_chamada_passa_pelo_interceptador(coordenador):
@@ -336,3 +355,60 @@ def test_submeter_grava_recebida_antes_de_publicar(coordenador, monkeypatch):
         "um trabalhador rápido pode concluí-la e ter `concluida` sobrescrito por `recebida`"
     )
     assert registro["estado"] == Estado.RECEBIDA.value
+
+
+def test_resultado_de_tarefa_jvm_e_recuperavel(coordenador):
+    """O worker JVM grava o resultado no KV, não no armazém de blobs.
+
+    Ele não tem cliente S3 — fala só HTTP com o Consul. Publicava, então, o
+    JSON CRU no campo `detalhe`, e o materializador guardava esse JSON como se
+    fosse uma URI. `ObterResultado` passava isso a `armazem.ler()`, que
+    levantava `UriInvalida` — exceção fora do `except` — e a chamada morria com
+    UNKNOWN. O resultado ficava inalcançável pela interface do cliente, e a
+    chave do KV onde ele estava não era lida por ninguém.
+
+    Agora o worker publica uma URI `consul://` e o coordenador resolve os dois
+    esquemas. Este teste simula o que o worker JVM grava.
+    """
+    chave = "minigrid/tarefas/jvm-1/resultado_jvm"
+    coordenador.consul.kv_escrever(chave, {"pi": "3.141592", "amostras": 200000})
+    coordenador.consul.kv_escrever(
+        chave_metadados("jvm-1"), {"id_tarefa": "jvm-1", "uri_resultado": f"consul://{chave}"}
+    )
+
+    resposta = coordenador.stub.ObterResultado(minigrid_pb2.Identificador(id_tarefa="jvm-1"))
+    assert json.loads(resposta.conteudo)["pi"] == "3.141592"
+
+
+def test_obter_resultado_de_uri_sem_sentido_nao_estoura(coordenador):
+    """URI corrompida tem de virar erro de domínio, não exceção vazada."""
+    coordenador.consul.kv_escrever(
+        chave_metadados("jvm-2"), {"id_tarefa": "jvm-2", "uri_resultado": '{"pi": "3.14"}'}
+    )
+    with pytest.raises(grpc.RpcError) as erro:
+        coordenador.stub.ObterResultado(minigrid_pb2.Identificador(id_tarefa="jvm-2"))
+    assert erro.value.code() in (grpc.StatusCode.NOT_FOUND, grpc.StatusCode.INTERNAL)
+
+
+def test_obter_resultado_de_tarefa_em_andamento_diz_que_nao_esta_pronto(coordenador):
+    """Sucesso com conteúdo vazio é indistinguível de "o resultado é vazio".
+
+    O cliente gravava um arquivo de 0 byte e anunciava "0 bytes gravados" para
+    uma tarefa que estava apenas no meio da execução.
+    """
+    coordenador.consul.kv_escrever(chave_metadados("t-andando"), {"id_tarefa": "t-andando"})
+    coordenador.consul.kv_escrever(
+        chave_estado("t-andando"), {"estado": Estado.EM_EXECUCAO.value, "progresso": 0.4}
+    )
+    with pytest.raises(grpc.RpcError) as erro:
+        coordenador.stub.ObterResultado(minigrid_pb2.Identificador(id_tarefa="t-andando"))
+    assert erro.value.code() == grpc.StatusCode.NOT_FOUND
+    assert "ainda" in erro.value.details().lower()
+
+
+def test_acompanhar_tarefa_inexistente_responde_not_found(coordenador):
+    """Sem isto o fluxo pendura para sempre: um dígito errado no id e o
+    comando fica parado, sem saída e sem erro, até Ctrl-C."""
+    with pytest.raises(grpc.RpcError) as erro:
+        list(coordenador.stub.Acompanhar(minigrid_pb2.Identificador(id_tarefa="nao-existe-999")))
+    assert erro.value.code() == grpc.StatusCode.NOT_FOUND

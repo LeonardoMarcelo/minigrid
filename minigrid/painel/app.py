@@ -43,7 +43,6 @@ PREFIXO_TAREFAS = "minigrid/tarefas/"
 _estado: dict = {
     "conexao": None,
     "canal": None,
-    "fila": None,
     "chamadas": RegistroChamadas(),
     "chamadas_recebidas": deque(maxlen=200),
 }
@@ -77,10 +76,38 @@ async def ciclo_de_vida(_app: FastAPI):
 app = FastAPI(title="MiniGrid — painel", lifespan=ciclo_de_vida)
 
 
+# Uma fila POR assinante SSE, e não uma fila compartilhada.
+#
+# Antes havia uma `asyncio.Queue` única para todos. `Queue.get()` entrega cada
+# item a UM consumidor — é balanceamento de carga, não difusão. Com duas abas
+# abertas (o caso da gravação: navegador e projetor), os eventos se dividiam
+# entre elas e nenhuma via a sequência completa. O módulo cuja tese declarada é
+# "a prova de que publicação/assinatura serve a mais de um assinante" falhava
+# exatamente nisso, no último metro.
+_assinantes: list[asyncio.Queue] = []
+
+
+def _registrar_assinante() -> asyncio.Queue:
+    fila: asyncio.Queue = asyncio.Queue(maxsize=1000)
+    _assinantes.append(fila)
+    return fila
+
+
+def _remover_assinante(fila: asyncio.Queue) -> None:
+    # Sem isto, cada recarga de página deixa para trás uma fila que ninguém lê
+    # e que o difusor continua alimentando.
+    with contextlib.suppress(ValueError):
+        _assinantes.remove(fila)
+
+
+def _difundir(evento) -> None:
+    """Entrega o evento a TODOS os assinantes."""
+    for fila in list(_assinantes):
+        _enfileirar(fila, evento)
+
+
 async def _assinar_eventos() -> None:
     laco = asyncio.get_running_loop()
-    fila: asyncio.Queue = asyncio.Queue(maxsize=1000)
-    _estado["fila"] = fila
 
     url = os.environ.get("RABBITMQ", "amqp://minigrid:minigrid@localhost:5672/")
     conexao = transporte.conexao_amqp(url)
@@ -91,7 +118,7 @@ async def _assinar_eventos() -> None:
         # Chega na thread do IOLoop do pika; a fila do asyncio só pode ser
         # tocada pelo laço de eventos. `call_soon_threadsafe` é a ponte.
         with contextlib.suppress(RuntimeError):
-            laco.call_soon_threadsafe(_enfileirar, fila, evento)
+            laco.call_soon_threadsafe(_difundir, evento)
 
     mensageria.assinar_eventos(canal, "tarefa.#", ao_receber)
 
@@ -210,24 +237,31 @@ async def eventos():
     """Fluxo SSE com cada mudança de estado, na hora em que ela acontece."""
 
     async def gerar():
-        fila: asyncio.Queue = _estado["fila"]
-        while True:
-            evento = await fila.get()
-            yield {
-                "event": "tarefa",
-                "data": json.dumps(
-                    {
-                        "id_tarefa": evento.id_tarefa,
-                        "estado": evento.estado.value,
-                        "instante": evento.instante,
-                        "progresso": evento.progresso,
-                        "trabalhador": evento.trabalhador,
-                        "arquitetura": evento.arquitetura,
-                        "detalhe": evento.detalhe,
-                    },
-                    ensure_ascii=False,
-                ),
-            }
+        # Fila própria desta conexão, removida ao desconectar. O
+        # `sse_starlette` cancela este gerador quando o cliente cai, e o
+        # `finally` é o que impede uma recarga de página de vazar uma fila que
+        # o difusor continuaria alimentando para sempre.
+        fila = _registrar_assinante()
+        try:
+            while True:
+                evento = await fila.get()
+                yield {
+                    "event": "tarefa",
+                    "data": json.dumps(
+                        {
+                            "id_tarefa": evento.id_tarefa,
+                            "estado": evento.estado.value,
+                            "instante": evento.instante,
+                            "progresso": evento.progresso,
+                            "trabalhador": evento.trabalhador,
+                            "arquitetura": evento.arquitetura,
+                            "detalhe": evento.detalhe,
+                        },
+                        ensure_ascii=False,
+                    ),
+                }
+        finally:
+            _remover_assinante(fila)
 
     return EventSourceResponse(gerar())
 

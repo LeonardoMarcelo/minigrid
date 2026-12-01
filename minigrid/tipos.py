@@ -98,6 +98,12 @@ class FalhaDePublicacao(Exception):
 # deixaria de valer a identidade "o que eu salvei é o que eu carrego".
 _ESCALARES_NEUTROS = (str, bool, int)
 
+# A faixa de `long` com sinal da JVM. É o teto real da neutralidade de
+# inteiros, e não o de Python, porque o checkpoint tem de ser legível pelos
+# DOIS runtimes — a promessa é simétrica ou não é promessa.
+_MAXIMO_64_BITS = 2**63 - 1
+_MINIMO_64_BITS = -(2**63)
+
 
 def validar_neutro(estado, _caminho: str = "estado") -> None:
     """Levanta `CheckpointNaoNeutro` se `estado` tiver algo dependente de arquitetura.
@@ -128,6 +134,23 @@ def validar_neutro(estado, _caminho: str = "estado") -> None:
     # ordem importa para a mensagem: `isinstance(1.5, int)` é falso, então
     # float cai no `raise` abaixo, que é exatamente o que se quer.
     if isinstance(estado, _ESCALARES_NEUTROS):
+        # `int` em Python tem precisão arbitrária; `long` na JVM não. Um valor
+        # fora da faixa de 64 bits com sinal passava daqui, era gravado como
+        # checkpoint "neutro", e MATAVA a tarefa ao ser retomada num nó JVM: o
+        # Jackson devolve `BigInteger` acima de 2^63, e a validação do lado
+        # Java recusa — com a mensagem culpando o checkpoint, não quem o
+        # escreveu. Era o furo mais sutil da neutralidade, e só aparecia na
+        # migração entre runtimes, que é justamente a demonstração mais forte
+        # do projeto.
+        if isinstance(estado, int) and not isinstance(estado, bool):
+            if not (_MINIMO_64_BITS <= estado <= _MAXIMO_64_BITS):
+                raise CheckpointNaoNeutro(
+                    f"{_caminho}: inteiro fora da faixa de 64 bits com sinal "
+                    f"({_MINIMO_64_BITS} a {_MAXIMO_64_BITS}). Em Python ele é "
+                    "representável, mas o outro lado da migração é a JVM, onde "
+                    "`long` tem 64 bits — o checkpoint não atravessaria. "
+                    f"Guarde como string decimal. Valor recebido: {estado!r}"
+                )
         return
 
     if isinstance(estado, float):

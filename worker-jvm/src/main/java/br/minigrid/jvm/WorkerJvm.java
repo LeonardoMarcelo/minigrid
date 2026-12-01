@@ -180,10 +180,26 @@ public final class WorkerJvm {
                     (estado, progresso) -> salvarCheckpoint(idTarefa, estado, progresso),
                     limiteSegundos);
 
-            // Resultado no mesmo lugar e formato do lado Python, para o
-            // `ObterResultado` do coordenador não precisar saber quem executou.
-            consul.kvEscrever("minigrid/tarefas/" + idTarefa + "/resultado_jvm", resultado);
-            publicar(idTarefa, "concluida", "1.00", Checkpoints.paraJson(resultado));
+            // O resultado vai para o KV do Consul, e o que se publica em
+            // `detalhe` é uma URI que APONTA para ele.
+            //
+            // O comentário anterior aqui afirmava gravar "no mesmo lugar e
+            // formato do lado Python". Não era verdade, e a diferença era
+            // invisível deste lado: o trabalhador Python grava no armazém S3 e
+            // publica uma URI `s3://`; este grava no KV e publicava o JSON
+            // INTEIRO. O materializador guardava esse JSON no campo
+            // `uri_resultado`, e `ObterResultado` o passava ao cliente S3, que
+            // levantava `UriInvalida` — exceção fora do `except` do servicer.
+            // Resultado: buscar o resultado de QUALQUER tarefa JVM morria com
+            // UNKNOWN, e a chave gravada aqui não era lida por ninguém.
+            //
+            // Este worker não tem cliente S3 de propósito (fala só HTTP com o
+            // Consul; carregar um SDK de S3 para gravar 200 bytes de JSON não
+            // se paga), então quem passou a conhecer os dois esquemas foi o
+            // coordenador.
+            String chaveResultado = "minigrid/tarefas/" + idTarefa + "/resultado_jvm";
+            consul.kvEscrever(chaveResultado, resultado);
+            publicar(idTarefa, "concluida", "1.00", "consul://" + chaveResultado);
             confirmar(etiqueta);
             consul.kvRemover(chaveCheckpoint);
             System.out.printf("tarefa %s concluída%n", idTarefa);
