@@ -47,6 +47,18 @@ for tentativa in $(seq 1 60); do
   sleep 10
 done
 
+# Desistir em silêncio aqui era o pior caminho possível: o .env saía com
+# S3_SECRET_KEY vazia, e a forma `$${VAR:?}` do compose dispara em VAZIO, não
+# só em ausente — o que derrubava a composição inteira, não só este serviço,
+# com um erro que não aponta para o núcleo. Melhor parar aqui, dizendo onde
+# olhar.
+if [ -z "$${SEGREDO}" ]; then
+  echo "ERRO: o núcleo (EC2-A) não publicou /minigrid/s3_secret_key em 10 min." >&2
+  echo "      Veja /var/log/minigrid-bootstrap.log NA EC2-A: o user-data dela" >&2
+  echo "      provavelmente morreu antes do 'aws ssm put-parameter'." >&2
+  exit 1
+fi
+
 # Os endereços apontam para o IP PRIVADO da EC2-A, que veio de output do
 # Terraform. É o único acoplamento entre as duas instâncias.
 cat > .env <<ENV
@@ -58,44 +70,75 @@ S3_SECRET_KEY=$${SEGREDO}
 S3_BALDE=minigrid
 RUNTIMES=python,legado
 NIVEL_LOG=INFO
+# Imagens do ECR. Sem estas duas linhas o compose usava as tags `:local`,
+# que nunca existem no registro: o `docker compose pull` falhava sempre
+# (mascarado por `|| true`), o login no ECR era decorativo, e as instâncias
+# recompilavam tudo do zero a cada boot e a cada implantação — inclusive o
+# estágio com build-essential. Era exatamente o que o módulo do ECR existe
+# para evitar.
+IMAGEM_BASE=${registro}/minigrid-base:latest
+IMAGEM_TRABALHADOR=${registro}/minigrid-trabalhador:latest
 ENV
 chmod 600 .env
 
 aws ecr get-login-password --region ${regiao} \
   | docker login --username AWS --password-stdin ${registro} || true
 
-# Só o trabalhador ARM: o núcleo (Consul, RabbitMQ, armazém) roda na EC2-A.
-# MESMO arquivo docker-compose.yml, profile diferente — é a leitura do
-# requisito G que o relatório justifica.
-docker compose build trabalhador-arm64 || true
-docker compose --profile arm up -d trabalhador-arm64
-
-# O worker JVM, fora de contêiner, por systemd para sobreviver a reinício.
-# O requisito G manda que ele seja iniciado por script documentado, e é o
-# script que o systemd chama.
-cat > /etc/systemd/system/minigrid-worker-jvm.service <<'UNIT'
+# O worker JVM é instalado ANTES de qualquer build de imagem, e a razão é
+# cicatriz: a versão anterior construía o contêiner primeiro, o build falhava
+# nesta instância (a imagem base não existe aqui), o `set -e` matava o script,
+# e as linhas que escrevem a unit do systemd nunca rodavam. O resultado era o
+# `systemctl start minigrid-worker-jvm` do roteiro do vídeo respondendo "Unit
+# not found" — um requisito inteiro indisponível por causa de um build de
+# outro serviço. O que não depende de Docker é instalado primeiro.
+instalar_worker_jvm() {
+  cat > /etc/systemd/system/minigrid-worker-jvm.service <<'UNIT'
 [Unit]
-Description=MiniGrid - trabalhador em maquina virtual de processo (JVM)
+Description=MiniGrid - trabalhador na JVM (requisito G, fora de conteiner)
 After=network-online.target
-Wants=network-online.target
 
 [Service]
 Type=simple
 WorkingDirectory=/opt/minigrid
+# O script carrega /opt/minigrid/.env; o EnvironmentFile aqui é o cinto de
+# segurança para o caso de ele ser chamado de outro diretório.
+EnvironmentFile=-/opt/minigrid/.env
 ExecStart=/opt/minigrid/scripts/iniciar-worker-jvm.sh
 Restart=on-failure
-RestartSec=10
-User=root
+RestartSec=5
 
 [Install]
 WantedBy=multi-user.target
 UNIT
+  systemctl daemon-reload
+  # `enable` sem `--now`: a unit fica pronta mas NÃO inicia neste boot, porque
+  # a cena 3 do vídeo depende de o sistema funcionar ANTES de o worker JVM
+  # existir. Para iniciar: sudo systemctl start minigrid-worker-jvm
+  systemctl enable minigrid-worker-jvm
+}
+instalar_worker_jvm
 
-systemctl daemon-reload
-systemctl enable minigrid-worker-jvm
-# NÃO inicia agora, de propósito: o requisito G pede demonstrar que o sistema
-# funciona antes deste nó se registrar e o absorve quando ele aparece. Quem
-# liga é o roteiro do vídeo, com:
+# Só o trabalhador ARM: o núcleo (Consul, RabbitMQ, armazém) roda na EC2-A.
+# MESMO arquivo docker-compose.yml, profile diferente — é a leitura do
+# requisito G que o relatório justifica.
+#
+# A imagem vem do ECR quando ela existe lá (IMAGEM_BASE no .env), e é
+# construída localmente quando não existe — nesta ordem, porque compilar
+# grpcio numa t4g.small leva mais tempo que a aula inteira.
+if ! docker compose --profile arm pull trabalhador-arm64; then
+  echo "ECR sem imagem publicada ainda; construindo localmente (demora)."
+  # A base PRIMEIRO: o Dockerfile.trabalhador parte dela, e o Compose não
+  # conhece essa dependência entre serviços.
+  docker compose build coordenador-1
+  docker compose build trabalhador-arm64
+fi
+docker compose --profile arm up -d --no-deps trabalhador-arm64
+
+# A unit do worker JVM já foi instalada acima, ANTES dos builds — ver o
+# comentário em `instalar_worker_jvm`. Ela está habilitada mas NÃO iniciada, de
+# propósito: o requisito G pede demonstrar que o sistema funciona antes deste
+# nó se registrar e o absorve quando ele aparece. Quem liga é o roteiro do
+# vídeo, com:
 #   sudo systemctl start minigrid-worker-jvm
 
 echo "=== nó Graviton no ar (worker JVM habilitado, aguardando start manual) ==="

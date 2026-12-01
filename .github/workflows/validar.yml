@@ -137,9 +137,15 @@ jobs:
         # de quem não tem JDK, então o CI tem de exigir explicitamente que ele
         # tenha RODADO.
         run: |
-          if grep -q "test_os_testes_java_passam" /tmp/pytest-saida.txt; then
-            echo "::error::a suíte Java não rodou de dentro da Python; o JDK do runner falhou"
-            grep "test_os_testes_java_passam" /tmp/pytest-saida.txt
+          # Procura o MOTIVO do pulo, não o nome do teste: `-rs` imprime
+          # `SKIPPED [1] arquivo:linha: <motivo>` e nunca o nome da função. A
+          # primeira versão desta guarda procurava o nome, então ela não podia
+          # disparar em nenhuma circunstância — uma guarda que só parecia
+          # guardar, que é pior que não ter guarda, porque compra confiança.
+          if grep -qE "SKIPPED.*(Maven ou JDK ausente|jar não construído)" \
+               /tmp/pytest-saida.txt; then
+            echo "::error::a verificação cruzada com o Java foi PULADA; o JDK ou o jar faltaram no runner"
+            grep -E "SKIPPED" /tmp/pytest-saida.txt
             exit 1
           fi
           echo "a suíte Java rodou de dentro da suíte Python"

@@ -20,7 +20,7 @@ import pytest
 from conftest import ENDERECO_CONSUL, esperar_ate
 from minigrid.api_gerada import minigrid_pb2, minigrid_pb2_grpc
 from minigrid.coordenador.materializador import Materializador
-from minigrid.coordenador.servidor import ServicoMiniGrid, chave_metadados
+from minigrid.coordenador.servidor import ServicoMiniGrid, chave_estado, chave_metadados
 from minigrid.middleware import mensageria
 from minigrid.middleware.consul import ClienteConsul
 from minigrid.middleware.descoberta import RegistroTrabalhador
@@ -297,3 +297,42 @@ def test_toda_chamada_passa_pelo_interceptador(coordenador):
     assert any(m.endswith("Submeter") for m in metodos)
     assert any(m.endswith("ConsultarEstado") for m in metodos)
     assert any(r.codigo == "NOT_FOUND" for r in coordenador.registro.ultimas())
+
+
+def test_submeter_grava_recebida_antes_de_publicar(coordenador, monkeypatch):
+    """A ordem aqui decide se uma tarefa pode ficar `recebida` para sempre.
+
+    Publicar ANTES de gravar o estado abre uma janela: um trabalhador ocioso
+    consome a mensagem, executa uma tarefa curta e publica `concluida`; o
+    materializador grava `concluida` no KV; e só então a thread do `Submeter`
+    chega na sua escrita e põe `recebida` POR CIMA. Como não há mais evento
+    nenhum depois, a tarefa fica `recebida` eternamente: `ConsultarEstado`
+    mente e `Acompanhar` pendura esperando um fim que já passou.
+
+    O teste prende a ordem: quando a publicação acontece, o estado já tem de
+    estar no KV.
+    """
+    from minigrid.middleware import mensageria as mod_mensageria
+
+    estado_no_momento_da_publicacao = {}
+    publicar_real = mod_mensageria.publicar_tarefa
+
+    def publicar_espiao(canal, descritor):
+        registro = coordenador.consul.kv_ler(chave_estado(descritor.id_tarefa))
+        estado_no_momento_da_publicacao["valor"] = registro
+        return publicar_real(canal, descritor)
+
+    monkeypatch.setattr("minigrid.coordenador.servidor.mensageria.publicar_tarefa", publicar_espiao)
+
+    coordenador.stub.Submeter(
+        minigrid_pb2.PedidoSubmissao(
+            runtime="python", afinidade="qualquer", codigo="x = 1", entrada_json="{}"
+        )
+    )
+
+    registro = estado_no_momento_da_publicacao["valor"]
+    assert isinstance(registro, dict), (
+        "a tarefa foi publicada na fila antes de o estado existir no KV: "
+        "um trabalhador rápido pode concluí-la e ter `concluida` sobrescrito por `recebida`"
+    )
+    assert registro["estado"] == Estado.RECEBIDA.value

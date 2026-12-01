@@ -97,8 +97,8 @@ jobs:
               "cd /opt/minigrid",
               "git pull --ff-only",
               "aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin $(aws sts get-caller-identity --query Account --output text).dkr.ecr.us-east-1.amazonaws.com",
-              "docker compose --profile arm pull || true",
-              "docker compose --profile arm up -d",
+              "docker compose --profile arm pull trabalhador-arm64 || true",
+              "docker compose --profile arm up -d --no-deps trabalhador-arm64",
               "uname -m",
               "docker compose --profile arm ps"
             ]' --query 'Command.CommandId' --output text)

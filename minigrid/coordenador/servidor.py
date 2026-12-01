@@ -124,18 +124,25 @@ class ServicoMiniGrid(minigrid_pb2_grpc.MiniGridServicer):
                 "tentativas": 0,
             },
         )
-        # Publicar ANTES de anunciar o estado. Se a publicação falhar, o
-        # cliente recebe erro e nenhum estado foi divulgado — em vez de uma
-        # tarefa "recebida" que nunca existiu na fila.
-        mensageria.publicar_tarefa(self._canal, descritor)
-
         # O estado `recebida` é gravado AQUI, de forma síncrona, e não deixado
         # para o materializador. O materializador é assíncrono: havia uma
         # janela em que o cliente já tinha o identificador na mão e
         # `ConsultarEstado` respondia NOT_FOUND — o sistema negando uma tarefa
-        # que ele acabou de aceitar. O evento abaixo continua sendo publicado,
-        # porque é dele que vivem o painel e os fluxos `Acompanhar`; a
-        # diferença é que a verdade não depende mais de ele chegar primeiro.
+        # que ele acabou de aceitar.
+        #
+        # E é gravado ANTES de publicar, não depois. A versão anterior
+        # publicava primeiro, com a justificativa de não divulgar estado de uma
+        # tarefa que talvez não tivesse entrado na fila. A justificativa estava
+        # certa e o efeito era pior: entre a publicação e esta escrita, um
+        # trabalhador ocioso podia consumir a mensagem, terminar uma tarefa
+        # curta e publicar `concluida`; o materializador gravava `concluida`; e
+        # então ESTA linha punha `recebida` por cima. Como nenhum evento vem
+        # depois, a tarefa ficava `recebida` para sempre — `ConsultarEstado`
+        # mentindo e `Acompanhar` pendurado esperando um fim que já passou.
+        #
+        # O caso que a ordem antiga protegia é resolvido pela limpeza abaixo:
+        # se a publicação falhar, o estado divulgado é apagado antes de o erro
+        # chegar ao cliente.
         self._consul.kv_escrever(
             chave_estado(id_tarefa),
             {
@@ -146,6 +153,20 @@ class ServicoMiniGrid(minigrid_pb2_grpc.MiniGridServicer):
                 "detalhe": "",
             },
         )
+
+        try:
+            mensageria.publicar_tarefa(self._canal, descritor)
+        except Exception:
+            # Não deixar para trás uma tarefa "recebida" que nunca existiu na
+            # fila: ela ficaria parada no painel para sempre, sem nada para
+            # executá-la, e `Acompanhar` penduraria.
+            for chave in (chave_estado(id_tarefa), chave_metadados(id_tarefa)):
+                try:
+                    self._consul.kv_remover(chave)
+                except Exception:  # noqa: BLE001
+                    pass
+            raise
+
         mensageria.publicar_evento(self._canal, id_tarefa, Estado.RECEBIDA, {})
 
         return minigrid_pb2.RespostaSubmissao(id_tarefa=id_tarefa)

@@ -129,8 +129,19 @@ services:
       # Sem credencial a API devolve 401, e é isso que se quer verificar: o
       # processo está servindo e autenticando. 403/401 provam saúde tanto
       # quanto 200 — o que não se quer é conexão recusada.
-      test:
-        ["CMD-SHELL", "wget -q -O- http://localhost:9000/ 2>&1 | grep -q . || exit 1"]
+      #
+      # A versão anterior fazia `wget ... 2>&1 | grep -q .` e passava com a
+      # porta FECHADA: o wget escreve "can't connect: Connection refused" no
+      # stderr, o `2>&1` capturava isso, e `grep -q .` achava conteúdo. O
+      # healthcheck dizia "saudável" justamente no caso que ele existe para
+      # detectar, e os `depends_on: service_healthy` não garantiam nada.
+      #
+      # `nc -z` e não wget, porque medi as alternativas dentro desta imagem: o
+      # BusyBox wget devolve 1 TANTO para 401 quanto para conexão recusada, e
+      # não emite corpo em nenhum dos dois — não há como distinguir por ele.
+      # `nc -z` dá 0 com a porta aberta e 1 com ela fechada, que é exatamente a
+      # pergunta ("o processo está escutando?").
+      test: ["CMD", "nc", "-z", "localhost", "9000"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -154,11 +165,18 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile.base
-    image: minigrid-base:local
+    image: ${IMAGEM_BASE:-minigrid-base:local}
     container_name: minigrid-coordenador-1
     command: ["python", "-m", "minigrid.coordenador"]
     environment: &ambiente_comum
-      CONSUL: consul:8500
+      # `${CONSUL:-...}` e não o literal `consul:8500`. Era literal, e todos os
+      # vizinhos aqui já liam do ambiente: o efeito é que a linha
+      # `CONSUL=<ip-do-nucleo>:8500` que o user-data da EC2-B escreve no .env
+      # era código morto. O trabalhador ARM registrava no Consul ERRADO (o
+      # local), e como checkpoint vive no KV do Consul, uma tarefa migrada
+      # entre os dois hosts retomava do zero. Falhava em silêncio, porque
+      # `consul` resolvia — ver o `depends_on` do trabalhador-arm64.
+      CONSUL: ${CONSUL:-consul:8500}
       RABBITMQ: ${RABBITMQ:-amqp://minigrid:minigrid@rabbitmq:5672/}
       S3_ENDPOINT: ${S3_ENDPOINT:-http://armazem:9000}
       S3_ACCESS_KEY: ${S3_ACCESS_KEY:?defina S3_ACCESS_KEY no .env}
@@ -193,7 +211,7 @@ services:
         # Localmente a base é construída pelo serviço coordenador-1; no CI ela
         # vem do ECR com a tag do commit, passada por --build-arg.
         BASE: ${IMAGEM_BASE:-minigrid-base:local}
-    image: minigrid-trabalhador:local
+    image: ${IMAGEM_TRABALHADOR:-minigrid-trabalhador:local}
     container_name: minigrid-trabalhador
     command: ["python", "-m", "minigrid.trabalhador"]
     environment:
@@ -225,6 +243,17 @@ services:
     <<: *trabalhador
     profiles: ["arm"]
     container_name: minigrid-trabalhador-arm64
+    # Este é o ÚNICO serviço que roda numa máquina onde a infraestrutura NÃO
+    # está: ele mora na EC2-B e fala com o Consul, o RabbitMQ e o armazém da
+    # EC2-A, pela rede. Herdar o `depends_on` do trabalhador fazia o Compose
+    # subir um Consul, um RabbitMQ e um armazém LOCAIS na EC2-B — quatro
+    # contêineres numa instância de 2 GB — e, pior, fazia o defeito do
+    # `CONSUL` literal passar despercebido, porque o nome `consul` resolvia
+    # para o vizinho errado em vez de dar erro de conexão.
+    #
+    # Lista vazia, e não omissão: omitir faria a mesclagem do YAML reaplicar o
+    # `depends_on` da âncora.
+    depends_on: []
 
   # ---- Trabalhador de arquitetura EMULADA (profile `local`) --------------
   # Quarta linha da tabela de comparação de ambientes do requisito D. Na

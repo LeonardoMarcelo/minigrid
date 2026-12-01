@@ -46,6 +46,14 @@ S3_ACCESS_KEY=$${CHAVE}
 S3_SECRET_KEY=$${SEGREDO}
 S3_BALDE=minigrid
 NIVEL_LOG=INFO
+# Imagens do ECR. Sem estas duas linhas o compose usava as tags `:local`,
+# que nunca existem no registro: o `docker compose pull` falhava sempre
+# (mascarado por `|| true`), o login no ECR era decorativo, e as instâncias
+# recompilavam tudo do zero a cada boot e a cada implantação — inclusive o
+# estágio com build-essential. Era exatamente o que o módulo do ECR existe
+# para evitar.
+IMAGEM_BASE=${registro}/minigrid-base:latest
+IMAGEM_TRABALHADOR=${registro}/minigrid-trabalhador:latest
 ENV
 chmod 600 .env
 
