@@ -25,6 +25,29 @@ set -euo pipefail
 RAIZ="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$RAIZ"
 
+# --- 1. Carrega o .env ANTES de calcular qualquer padrão -------------------
+# A ordem aqui decidia se o worker JVM na EC2-B falava com o Consul certo.
+# A versão anterior calculava `CONSUL_PADRAO` com o `${CONSUL:-localhost}`
+# ANTES de ler o .env, então o arquivo nunca tinha efeito: o systemd chama
+# este script sem argumentos, e o worker ia para `localhost:8500` — que na
+# EC2-B até respondia, porque havia um Consul local subindo por engano. Ele
+# ficava `active (running)`, logando normalmente, e nunca via a fila real.
+#
+# Precedência, da mais forte para a mais fraca:
+#   argumento de linha de comando > variável já exportada no ambiente > .env
+if [ -f .env ]; then
+  # Guarda o que veio do ambiente, para o .env não sobrescrever uma escolha
+  # explícita de quem chamou.
+  _CONSUL_DO_AMBIENTE="${CONSUL:-}"
+  _RABBITMQ_DO_AMBIENTE="${RABBITMQ:-}"
+  set -a
+  # shellcheck disable=SC1091
+  . ./.env
+  set +a
+  [ -n "$_CONSUL_DO_AMBIENTE" ] && CONSUL="$_CONSUL_DO_AMBIENTE"
+  [ -n "$_RABBITMQ_DO_AMBIENTE" ] && RABBITMQ="$_RABBITMQ_DO_AMBIENTE"
+fi
+
 CONSUL_PADRAO="${CONSUL:-localhost:8500}"
 RABBITMQ_PADRAO="${RABBITMQ:-amqp://minigrid:minigrid@localhost:5672/}"
 LIMITE="${LIMITE_TAREFA_SEGUNDOS:-300}"
@@ -42,14 +65,6 @@ while [ $# -gt 0 ]; do
     *) echo "opção desconhecida: $1" >&2; exit 2 ;;
   esac
 done
-
-# --- 1. Carrega o .env, sem sobrescrever o que veio por argumento ---------
-if [ -f .env ]; then
-  set -a
-  # shellcheck disable=SC1091
-  . ./.env
-  set +a
-fi
 
 # --- 2. Verifica o Java -----------------------------------------------------
 # Procura o JDK 21 em caminhos conhecidos antes de confiar no PATH: em máquina

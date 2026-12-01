@@ -42,11 +42,29 @@ jobs:
         env:
           BUCKET: ${{ secrets.AWS_BUCKET_NAME }}
           CHAVE: ${{ secrets.AWS_BUCKET_FILE }}
+          # `destroy` AVALIA as variáveis e as validações antes de apagar
+          # qualquer coisa. Sem estas duas linhas ele parava com "No value for
+          # required variable: email_alerta" — ou seja, o freio de emergência,
+          # a única coisa que zera os ~US$ 3,20/mês de disco, falhava
+          # exatamente na hora em que alguém quer parar de gastar.
+          #
+          # O valor em si é irrelevante para destruir; o que importa é a
+          # variável ter valor. Daí o fallback.
+          TF_VAR_email_alerta: ${{ secrets.EMAIL_ALERTA || 'destroy@exemplo.invalido' }}
+          IPS: ${{ secrets.IPS_PERMITIDOS }}
         run: |
+          set -o pipefail
           terraform init \
             -backend-config="bucket=$BUCKET" \
             -backend-config="key=$CHAVE" \
             -backend-config="region=us-east-1"
+          # A validação de `ips_permitidos` exige lista não vazia; o valor não
+          # muda nada num destroy.
+          if [ -n "$IPS" ]; then
+            export TF_VAR_ips_permitidos="$IPS"
+          else
+            export TF_VAR_ips_permitidos='["192.0.2.1/32"]'
+          fi
           terraform destroy -auto-approve -no-color
 
       - name: Conferir que nada sobrou cobrando

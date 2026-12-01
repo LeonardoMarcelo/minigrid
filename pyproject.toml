@@ -13,7 +13,12 @@ dependencies = [
     "grpcio-tools>=1.68",
     "protobuf>=5.28",
     # Mensageria com filas duráveis e publicação/assinatura (requisito C)
-    "pika>=1.3",
+    # 1.5 e não 1.3: o projeto usa `pika.Connection`, o adaptador THREAD-SAFE,
+    # que só passou a ser exportado na 1.5.0. Com 1.3 ou 1.4 instalado o
+    # trabalhador morre na subida com AttributeError — e o piso errado só
+    # apareceria numa instalação limpa que resolvesse a versão antiga, longe
+    # daqui. Mesma classe do httpx2 não declarado.
+    "pika>=1.5",
     # Serviço de nomes e coordenação: API HTTP do Consul (requisito F).
     # Cliente HTTP direto em vez de biblioteca de Consul porque a API é simples,
     # e porque deixa o relatório poder classificar o fluxo honestamente como HTTP.

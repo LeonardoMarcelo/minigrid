@@ -193,39 +193,68 @@ class InterceptadorCliente(grpc.UnaryUnaryClientInterceptor, grpc.UnaryStreamCli
         self._registro = registro
         self._origem = origem
 
-    def _medir(self, continuation, detalhes, pedido, e_fluxo: bool):
+    def _registrar(self, detalhes, pedido, inicio: float, codigo: str) -> None:
+        self._registro.adicionar(
+            RegistroChamada(
+                metodo=detalhes.method,
+                origem=self._origem,
+                instante=_agora(),
+                duracao_ms=(time.perf_counter() - inicio) * 1000,
+                codigo=codigo,
+                id_tarefa=_id_tarefa_de(pedido),
+            )
+        )
+
+    def _medir_fluxo(self, continuation, detalhes, pedido):
+        """Mede um server-streaming do lado do cliente SEM consumi-lo.
+
+        O interceptador de servidor já tinha esta correção; este ficou com o
+        `list()` da primeira versão, e é justamente ESTE que a fachada instala.
+        O efeito era o pior possível: `acompanhar` não entregava evento nenhum
+        até a tarefa TERMINAR — a saída progressiva que o cliente promete não
+        existia, o `migrada` só acendia depois do fim, e um fluxo cujo estado
+        terminal nunca chegasse pendurava para sempre sem nada na tela.
+
+        Medir uma coisa não pode mudar a coisa medida.
+        """
+        inicio = time.perf_counter()
+        codigo = "OK"
+        try:
+            yield from continuation(detalhes, pedido)
+        except grpc.RpcError as erro:
+            estado = getattr(erro, "code", lambda: None)()
+            codigo = getattr(estado, "name", "ERRO")
+            raise
+        except Exception:
+            codigo = "INTERNAL"
+            raise
+        finally:
+            self._registrar(detalhes, pedido, inicio, codigo)
+
+    def _medir(self, continuation, detalhes, pedido):
         inicio = time.perf_counter()
         codigo = "OK"
         try:
             resposta = continuation(detalhes, pedido)
-            if e_fluxo:
-                resposta = list(resposta)
-            else:
-                # Chamada unária devolve um futuro; `result()` força a espera e
-                # é onde um erro do servidor aparece.
-                erro = resposta.exception()
-                if erro is not None:
-                    estado = getattr(resposta, "code", lambda: None)()
-                    codigo = getattr(estado, "name", "ERRO")
+            # Chamada unária devolve um futuro; `exception()` força a espera e
+            # é onde um erro do servidor aparece.
+            erro = resposta.exception()
+            if erro is not None:
+                estado = getattr(resposta, "code", lambda: None)()
+                codigo = getattr(estado, "name", "ERRO")
             return resposta
         except grpc.RpcError as erro:
             estado = getattr(erro, "code", lambda: None)()
             codigo = getattr(estado, "name", "ERRO")
             raise
+        except Exception:
+            codigo = "INTERNAL"
+            raise
         finally:
-            self._registro.adicionar(
-                RegistroChamada(
-                    metodo=detalhes.method,
-                    origem=self._origem,
-                    instante=_agora(),
-                    duracao_ms=(time.perf_counter() - inicio) * 1000,
-                    codigo=codigo,
-                    id_tarefa=_id_tarefa_de(pedido),
-                )
-            )
+            self._registrar(detalhes, pedido, inicio, codigo)
 
     def intercept_unary_unary(self, continuation, client_call_details, request):
-        return self._medir(continuation, client_call_details, request, e_fluxo=False)
+        return self._medir(continuation, client_call_details, request)
 
     def intercept_unary_stream(self, continuation, client_call_details, request):
-        return iter(self._medir(continuation, client_call_details, request, e_fluxo=True))
+        return self._medir_fluxo(continuation, client_call_details, request)

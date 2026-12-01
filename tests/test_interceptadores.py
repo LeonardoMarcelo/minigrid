@@ -180,3 +180,57 @@ def test_registro_e_seguro_entre_threads():
     for t in threads:
         t.join()
     assert len(reg.ultimas(500)) == 400
+
+
+def test_interceptador_de_cliente_nao_consome_o_fluxo_antes_de_entregar():
+    """O lado CLIENTE também não pode materializar um server-streaming.
+
+    O interceptador de servidor já tinha essa correção; o de cliente ficou com
+    o `list()` original. Como é o de cliente que a fachada instala, o efeito
+    era o pior possível: `acompanhar` não imprimia NADA até a tarefa terminar,
+    e o `migrada` só aparecia depois do fim — anulando as cenas de progresso ao
+    vivo e de migração da demonstração.
+    """
+    registro = RegistroChamadas()
+    interceptador = InterceptadorCliente(registro)
+    puxados: list[int] = []
+
+    def continuation(_detalhes, _pedido):
+        def gerar():
+            for i in range(3):
+                puxados.append(i)
+                yield i
+
+        return gerar()
+
+    class _Detalhes:
+        method = "/minigrid.MiniGrid/Acompanhar"
+
+    fluxo = interceptador.intercept_unary_stream(
+        continuation, _Detalhes(), minigrid_pb2.Identificador(id_tarefa="t1")
+    )
+    assert puxados == [], "o interceptador consumiu o fluxo inteiro antes de devolvê-lo"
+    assert next(iter(fluxo)) == 0
+    assert puxados == [0], "cada item tem de ser repassado na hora, um a um"
+
+
+def test_interceptador_de_cliente_registra_o_fluxo_ao_terminar():
+    """Medir sem materializar: o registro acontece ao FIM do fluxo."""
+    registro = RegistroChamadas()
+    interceptador = InterceptadorCliente(registro)
+
+    def continuation(_detalhes, _pedido):
+        return iter([1, 2])
+
+    class _Detalhes:
+        method = "/minigrid.MiniGrid/Acompanhar"
+
+    fluxo = interceptador.intercept_unary_stream(
+        continuation, _Detalhes(), minigrid_pb2.Identificador(id_tarefa="t2")
+    )
+    assert list(registro.ultimas()) == [], "não registra antes de o fluxo acabar"
+    assert list(fluxo) == [1, 2]
+    ultimas = list(registro.ultimas())
+    assert len(ultimas) == 1
+    assert ultimas[0].metodo.endswith("Acompanhar")
+    assert ultimas[0].id_tarefa == "t2"

@@ -72,14 +72,22 @@ jobs:
       - name: Plan
         id: plan
         run: |
-          # Só exporta a lista de IPs se o segredo existir: vazia, ela não é
-          # lista válida e o Terraform recusaria o valor. Ausente, o
-          # terraform.tfvars vale e a lista fica vazia — o plano roda, e o que
-          # sai é um security group sem regra de inspeção.
+          # `pipefail` porque o GitHub roda `bash -e` sem ele: o código de
+          # saída do passo seria o do `tee`, e um plan que FALHASSE deixaria o
+          # passo verde — publicando no PR um bloco "Plano do Terraform" vazio
+          # e um check verde, com o `Apply` quebrando depois, longe da causa.
+          set -o pipefail
+
+          # A lista de IPs tem de ter ao menos um elemento: há validação no
+          # módulo de rede que recusa lista vazia, e `terraform validate` não a
+          # avalia (validate não resolve valores). Sem o segredo, o plan
+          # PARAVA — não "rodava sem regra de inspeção", como esta mensagem
+          # dizia antes.
           if [ -n "$IPS" ]; then
             export TF_VAR_ips_permitidos="$IPS"
           else
-            echo "::warning title=Sem IPS_PERMITIDOS::Nenhum IP liberado neste plano. Se este apply for o que cria as instâncias, Consul, RabbitMQ e painel ficarão inalcançáveis. Registre o segredo IPS_PERMITIDOS no formato [\"1.2.3.4/32\"] ou rode o terraform da sua máquina, onde local.auto.tfvars vale."
+            echo "::warning title=Sem IPS_PERMITIDOS::Usando um /32 de documentação para o plano poder rodar. Nenhum IP real liberado: se este apply criar as instâncias, Consul, RabbitMQ e painel ficarão inalcançáveis. Registre o segredo IPS_PERMITIDOS no formato [\"1.2.3.4/32\"], ou rode o terraform da sua máquina, onde local.auto.tfvars vale."
+            export TF_VAR_ips_permitidos='["192.0.2.1/32"]'
           fi
           terraform plan -no-color -out=plano.tfplan \
             -var="criar_instancias=$CRIAR" \
