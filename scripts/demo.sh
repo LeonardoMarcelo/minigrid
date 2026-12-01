@@ -9,6 +9,7 @@
 #   ./scripts/demo.sh              # todas as cenas
 #   ./scripts/demo.sh --cena 4     # só a migração
 #   ./scripts/demo.sh --sem-pausa  # sem esperar tecla (para conferir que passa)
+#   ./scripts/demo.sh --cena 4 --afinidade amd64   # migração num só terminal
 #
 # Cenas, na ordem do enunciado:
 #   1  inicialização e registro dos trabalhadores no serviço de nomes
@@ -25,11 +26,18 @@ cd "$RAIZ"
 
 CENA=""
 PAUSAR="sim"
+# Fixa a arquitetura da tarefa da cena 4. Serve para quem só tem UM terminal:
+# com a afinidade deste host, só o trabalhador local consome a tarefa, e a
+# cena inteira acontece numa sessão. Sem a opção, a tarefa vai para a fila
+# `qualquer` e pode cair no nó da outra instância.
+AFINIDADE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --cena)      CENA="${2:?}"; shift 2 ;;
+    --afinidade) AFINIDADE="${2:?}"; shift 2 ;;
     --sem-pausa) PAUSAR="nao"; shift ;;
-    -h|--help)   sed -n '2,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help)   awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' \
+                   "${BASH_SOURCE[0]}"; exit 0 ;;
     *) morrer "opção desconhecida: $1" ;;
   esac
 done
@@ -135,7 +143,9 @@ if quer_cena 4; then
   # trabalhador — a cena não acontecia. Medido na AWS: ~1,6 milhão de
   # amostras por segundo, então 600 milhões dão uns 6 minutos de folga.
   narrar "Submete uma tarefa LONGA (600M amostras, ~6 min) para dar tempo"
-  ID="$(rodar_cliente submeter /tarefas/monte_carlo_pi.py \
+  AFIN=()
+  [ -n "$AFINIDADE" ] && { AFIN=(--afinidade "$AFINIDADE"); echo "  afinidade fixada: $AFINIDADE"; }
+  ID="$(rodar_cliente submeter /tarefas/monte_carlo_pi.py "${AFIN[@]}" \
         --entrada '{"amostras": 600000000, "semente": 7}' | tr -d '\r')"
   ok "id_tarefa = $ID"
 
@@ -154,36 +164,60 @@ if quer_cena 4; then
 
   # Descobre QUEM está executando, em vez de supor. Na AWS a tarefa pode cair
   # no nó x86 ou no ARM, e matar o contêiner errado não demonstra nada.
-  ARQ="$(curl -s "localhost:8500/v1/kv/minigrid/tarefas/$ID/estado?raw=true" \
-         | python3 -c 'import sys,json;print(json.load(sys.stdin).get("arquitetura",""))' 2>/dev/null)"
-  ok "executando em: $ARQ"
+  #
+  # A identidade que importa é o TRABALHADOR, não a arquitetura. A versão
+  # anterior comparava só a arquitetura e, num ensaio real, anunciou "retomou
+  # em aarch64, no progresso 0.17" sem migração alguma ter acontecido: era o
+  # MESMO trabalhador seguindo em frente. Migração entre dois nós da mesma
+  # arquitetura também não mudaria o campo.
+  ler_campo() {  # $1 = campo
+    curl -s "localhost:8500/v1/kv/minigrid/tarefas/$ID/estado?raw=true" \
+      | python3 -c "import sys,json; print(json.load(sys.stdin).get('$1',''))" 2>/dev/null
+  }
+  TRAB="$(ler_campo trabalhador)"
+  ARQ="$(ler_campo arquitetura)"
+  ok "executando em: $TRAB  ($ARQ)"
 
   if [ "$ARQ" = "$(uname -m)" ]; then
-    ALVO="minigrid-trabalhador"
     narrar "DESLIGANDO o trabalhador local ($ARQ) — docker stop"
-    docker stop "$ALVO" >/dev/null
+    docker stop minigrid-trabalhador >/dev/null
     ok "parado. A tarefa voltou à fila COM o checkpoint."
   else
     aviso "a tarefa caiu no nó $ARQ, que roda na OUTRA instância."
-    echo "  Rode lá, por SSM, e volte para acompanhar aqui:"
+    echo "  Abra a segunda sessão SSM — o roteiro pede as duas — e rode LÁ:"
     echo "    docker stop minigrid-trabalhador-arm64"
+    echo
+    echo "  Se você só tem um terminal, cancele e rode fixando a arquitetura"
+    echo "  deste host, que só o trabalhador local consome:"
+    echo "    ./scripts/demo.sh --cena 4 --afinidade $(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"
     narrar "Pare o contêiner na outra instância e pressione enter"
   fi
 
   narrar "Quem retomou, e de que progresso?"
-  for _ in $(seq 1 30); do
-    E="$(curl -s "localhost:8500/v1/kv/minigrid/tarefas/$ID/estado?raw=true")"
-    NOVA_ARQ="$(printf '%s' "$E" | python3 -c 'import sys,json;print(json.load(sys.stdin).get("arquitetura",""))' 2>/dev/null)"
-    PROG="$(printf '%s' "$E" | python3 -c 'import sys,json;print(json.load(sys.stdin).get("progresso",0))' 2>/dev/null)"
-    [ -n "$NOVA_ARQ" ] && [ "$NOVA_ARQ" != "$ARQ" ] && break
+  NOVO_TRAB=""; NOVA_ARQ=""; PROG=""
+  for _ in $(seq 1 45); do
+    NOVO_TRAB="$(ler_campo trabalhador)"
+    [ -n "$NOVO_TRAB" ] && [ "$NOVO_TRAB" != "$TRAB" ] && break
     sleep 2
   done
+  NOVA_ARQ="$(ler_campo arquitetura)"
+  PROG="$(ler_campo progresso)"
   echo
-  ok "retomou em $NOVA_ARQ, no progresso $PROG"
-  if [ "$NOVA_ARQ" != "$ARQ" ]; then
-    ok "CRUZOU DE ARQUITETURA: $ARQ -> $NOVA_ARQ, do checkpoint $P"
-    echo "  É a afirmação mais forte do projeto: o estado foi escrito numa"
-    echo "  arquitetura e lido em outra, e o progresso NÃO voltou a zero."
+
+  # Honestidade acima de tudo: se o trabalhador não mudou, NÃO houve migração,
+  # e dizer que houve seria o pior defeito possível num roteiro de avaliação.
+  if [ -z "$NOVO_TRAB" ] || [ "$NOVO_TRAB" = "$TRAB" ]; then
+    aviso "nenhuma migração observada: segue o mesmo trabalhador ($TRAB)."
+    echo "  O trabalhador que executava a tarefa não foi desligado. Desligue-o"
+    echo "  e rode esta cena de novo — não há o que mostrar sem isso."
+  else
+    ok "MIGROU: $TRAB -> $NOVO_TRAB, retomando no progresso $PROG"
+    echo "  O identificador da tarefa não mudou, e o progresso não voltou a zero."
+    if [ -n "$NOVA_ARQ" ] && [ "$NOVA_ARQ" != "$ARQ" ]; then
+      ok "E CRUZOU DE ARQUITETURA: $ARQ -> $NOVA_ARQ, do checkpoint $P"
+      echo "  É a afirmação mais forte do projeto: o estado foi escrito numa"
+      echo "  arquitetura e lido em outra, e o progresso seguiu de onde estava."
+    fi
   fi
 
   narrar "Religando o trabalhador parado"
@@ -220,7 +254,7 @@ if quer_cena 5; then
   ok "novo líder = $NOVO  (em $(( $(date +%s) - INICIO ))s)"
   echo
   echo "  Medido na AWS, e vale explicar a diferença:"
-  echo "    docker kill (SIGKILL, abrupto)  ~20s  — espera o TTL da sessão expirar"
+  echo "    docker kill (SIGKILL, abrupto)  20-25s — espera o TTL da sessão expirar"
   echo "    docker stop (SIGTERM, ordenado)  ~2s  — o coordenador LIBERA o lock"
   echo "  O sistema não distingue processo morto de processo lento. O TTL é"
   echo "  exatamente essa aposta."

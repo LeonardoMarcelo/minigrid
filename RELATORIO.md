@@ -1033,6 +1033,35 @@ ninguém libera nada e só o TTL resolve.
 reproduz nas instâncias. Como a legenda é gerada a partir de uma tabela de
 narração, e não escrita à mão, bastou corrigir a tabela e regerar.
 
+**40. A cena 2 anunciava a prova da fila e não mostrava nada.** Descoberto
+ensaiando o roteiro na própria instância: o script imprimia o título "A tarefa
+passou pela FILA DURÁVEL" e, embaixo, nada. O `python3 -c` tinha aspas escapadas
+dentro de uma f-string — erro de sintaxe — e terminava em `|| true`, que engolia
+o erro. O agravante é que o docstring de `mostrar_coordenadores.py`, no mesmo
+diretório, já advertia contra exatamente este erro, com estas palavras: "ficou
+ilegível a ponto de estar quebrado sem ninguém notar". A lição estava escrita e
+foi repetida no mesmo arquivo. A formatação virou `scripts/lib/mostrar_fila.py`,
+e o teste que pega a *classe* do defeito está em `tests/test_scripts_demo.py`:
+extrai todo `python3 -c '...'` do `demo.sh` e compila. Medido em RED — com o
+one-liner antigo ele falha apontando o erro de sintaxe.
+
+**41. Os contadores da interface do RabbitMQ não são instantâneos.** A cena 3
+mostrava "mensagens na fila jvm: 0" mesmo havendo mensagem esperando — conferido
+pela API de listagem, que acusava `prontas=1` na mesma fila. A API de
+gerenciamento atualiza os contadores em intervalos, e a consulta saía logo após
+o submit. A cena agora espera o contador refletir, com teto de 16 s.
+
+**42. `esperando` e `em_voo` são provas ruins para a cena 2.** São fotografias
+sujeitas a corrida: os dois trabalhadores consomem na hora, então o número
+honesto é quase sempre zero, e a cena parecia vazia mesmo funcionando. O que não
+depende de corrida é `publicadas`, contador acumulado que só cresce. A cena passa
+a mostrar os três, dizendo em voz alta por que o zero ali não é falha.
+
+**43. A afirmação de 20 segundos para a eleição era otimista.** Duas execuções na
+AWS deram 20 s e 23 s. O TTL da sessão é 10 s e o Consul aplica até o dobro como
+margem, então a faixa real é de 20 a 25 s, e é isso que o roteiro, o script e a
+legenda dizem agora. Um número único medido uma vez não é uma medição.
+
 Também ficaram sem correção, com o risco declarado: a ausência de
 `check-and-set` nas escritas do KV (duas réplicas materializam, e a última a
 escrever vence, podendo regredir o estado exibido); o campo `tentativas`, que a

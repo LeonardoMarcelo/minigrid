@@ -203,6 +203,50 @@ def test_demo_usa_sinal_abrupto_na_cena_da_eleicao() -> None:
     assert "docker kill" in texto
 
 
+def test_demo_detecta_migracao_pelo_trabalhador_nao_pela_arquitetura() -> None:
+    """Comparar arquitetura declarava migração onde não houve nenhuma.
+
+    Num ensaio real a tarefa caiu no nó ARM, ninguém o desligou, e a cena
+    anunciou "retomou em aarch64, no progresso 0.17" — era o MESMO trabalhador
+    seguindo em frente. Migração entre nós da mesma arquitetura também não
+    mudaria o campo `arquitetura`.
+    """
+    texto = DEMO.read_text(encoding="utf-8")
+    assert "ler_campo trabalhador" in texto
+    assert "nenhuma migração observada" in texto, (
+        "sem o caminho negativo, a cena afirma migração que não aconteceu"
+    )
+
+
+def test_ajuda_do_demo_nao_vaza_codigo() -> None:
+    """A ajuda saía por intervalo fixo de linhas, e o cabeçalho cresceu.
+
+    Acrescentar uma linha de documentação passou a imprimir `set -uo pipefail`
+    e a definição de RAIZ junto da ajuda. O extrator agora para no primeiro
+    não-comentário, então editar o cabeçalho não quebra mais.
+    """
+    saida = subprocess.run(
+        ["bash", str(DEMO), "--help"], capture_output=True, text=True, timeout=30
+    )
+    assert saida.returncode == 0, saida.stderr
+    vazou = [
+        linha
+        for linha in saida.stdout.splitlines()
+        if linha.startswith(("set ", "RAIZ=", "cd ", ". "))
+    ]
+    assert not vazou, "a ajuda imprimiu código:\n  " + "\n  ".join(vazou)
+    # E tem de continuar documentando as cinco cenas.
+    for n in range(1, 6):
+        assert f"  {n}  " in saida.stdout, f"cena {n} ausente da ajuda"
+
+
+def test_demo_aceita_fixar_afinidade() -> None:
+    """Quem só tem um terminal precisa forçar a tarefa no trabalhador local."""
+    texto = DEMO.read_text(encoding="utf-8")
+    assert "--afinidade)" in texto
+    assert 'AFIN=(--afinidade "$AFINIDADE")' in texto
+
+
 @pytest.mark.parametrize("script", sorted(LIB.glob("*.py")))
 def test_scripts_da_lib_sao_sintaticamente_validos(script: pathlib.Path) -> None:
     compile(script.read_text(encoding="utf-8"), str(script), "exec")

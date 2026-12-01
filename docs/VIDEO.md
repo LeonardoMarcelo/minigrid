@@ -410,7 +410,8 @@ desaparece.
 watch -n1 'curl -s http://localhost:8500/v1/kv/minigrid/lider/endereco?raw=true'
 ```
 
-> *"Medido nestas instâncias: vinte segundos para a morte abrupta. E o número
+> *"Medido nestas instâncias, em duas execuções: vinte e vinte e três
+> segundos para a morte abrupta. E o número
 > tem história — o documento de design prometia dez, o TTL da sessão, até
 > descobrirmos que o Consul aplica até o DOBRO do TTL como margem antes de
 > invalidar a sessão."*
@@ -421,7 +422,7 @@ avisado e ter de adivinhar:
 | Como o líder morre | Comando | Medido | Por quê |
 |---|---|---|---|
 | Ordenada | `docker stop` (SIGTERM) | **~2 s** | o coordenador LIBERA o lock antes de sair |
-| Abrupta | `docker kill` (SIGKILL) | **~20 s** | ninguém libera nada; espera o TTL expirar |
+| Abrupta | `docker kill` (SIGKILL) | **20–25 s** | ninguém libera nada; espera o TTL expirar |
 
 > *"O sistema não tem como distinguir um processo morto de um processo lento.
 > O TTL é exatamente essa aposta: vinte segundos de indisponibilidade da

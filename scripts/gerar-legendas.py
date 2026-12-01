@@ -159,14 +159,14 @@ CENAS: list[tuple[int, str, int, list[str]]] = [
             "O líder morreu sem avisar ninguém. Não teria como: a morte foi abrupta.",
             "A sessão dele no Consul deixa de ser renovada, expira, e o Consul libera o lock.",
             "O standby, que estava parado numa consulta bloqueante, acorda e assume.",
-            "Medido nestas instâncias: vinte segundos para a morte abrupta.",
+            "Medido nestas instâncias: vinte a vinte e cinco segundos para a morte abrupta.",
             "E o número tem história: o documento de design prometia dez, o TTL da sessão,",
             "até descobrirmos que o Consul aplica até o dobro do TTL "
             "como margem antes de invalidar a sessão.",
             "Se a réplica sai de forma ordenada, ela própria libera o lock, "
             "e a troca leva dois segundos.",
             "O sistema não tem como distinguir um processo morto de um processo lento.",
-            "O TTL é exatamente essa aposta: vinte segundos sem aceitar "
+            "O TTL é exatamente essa aposta: vinte e poucos segundos sem aceitar "
             "submissões, em troca de nunca ter dois líderes.",
             "E o cliente continua submetendo, sem reconfigurar nada. "
             "Ele resolve o líder pelo serviço de nomes a cada chamada.",
