@@ -91,21 +91,45 @@ POLITICA=$(cat <<'JSON'
       "Resource": "*"
     },
     {
-      "Sid": "InfraestruturaPorTerraform",
+      "Sid": "RedeEComputacao",
+      "Effect": "Allow",
+      "Action": ["ec2:*", "budgets:*"],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": { "aws:RequestedRegion": "REGIAO_AQUI" }
+      }
+    },
+    {
+      "Sid": "IamSomenteDoProprioProjeto",
       "Effect": "Allow",
       "Action": [
-        "ec2:*", "iam:CreateRole", "iam:DeleteRole", "iam:GetRole",
-        "iam:PassRole", "iam:TagRole", "iam:ListRolePolicies",
-        "iam:AttachRolePolicy", "iam:DetachRolePolicy",
+        "iam:CreateRole", "iam:DeleteRole", "iam:GetRole", "iam:TagRole",
+        "iam:ListRolePolicies", "iam:AttachRolePolicy", "iam:DetachRolePolicy",
         "iam:ListAttachedRolePolicies", "iam:PutRolePolicy",
         "iam:DeleteRolePolicy", "iam:GetRolePolicy",
         "iam:CreateInstanceProfile", "iam:DeleteInstanceProfile",
         "iam:GetInstanceProfile", "iam:AddRoleToInstanceProfile",
-        "iam:RemoveRoleFromInstanceProfile", "iam:TagInstanceProfile",
-        "budgets:*", "ssm:GetParameter", "ssm:GetParameters",
-        "ssm:DescribeParameters"
+        "iam:RemoveRoleFromInstanceProfile", "iam:TagInstanceProfile"
       ],
-      "Resource": "*"
+      "Resource": [
+        "arn:aws:iam::CONTA_AQUI:role/minigrid-*",
+        "arn:aws:iam::CONTA_AQUI:instance-profile/minigrid-*"
+      ]
+    },
+    {
+      "Sid": "PassRoleApenasParaEc2",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": "arn:aws:iam::CONTA_AQUI:role/minigrid-*",
+      "Condition": {
+        "StringEquals": { "iam:PassedToService": "ec2.amazonaws.com" }
+      }
+    },
+    {
+      "Sid": "ParametrosDoProjeto",
+      "Effect": "Allow",
+      "Action": ["ssm:GetParameter", "ssm:GetParameters", "ssm:DescribeParameters"],
+      "Resource": "arn:aws:ssm:REGIAO_AQUI:CONTA_AQUI:parameter/minigrid/*"
     },
     {
       "Sid": "ImplantacaoPorSSM",
@@ -128,9 +152,24 @@ POLITICA=$(cat <<'JSON'
 JSON
 )
 
+# Os marcadores da política acima são trocados aqui, e não por expansão no
+# heredoc, porque o heredoc é citado (<<'JSON') de propósito: sem as aspas,
+# qualquer `$` que entrasse no JSON seria interpretado pelo shell. Trocar
+# depois é mais seguro que relaxar a citação.
+POLITICA="${POLITICA//CONTA_AQUI/$CONTA_ESPERADA}"
+POLITICA="${POLITICA//REGIAO_AQUI/$REGIAO}"
+
+# Falha alto se sobrou marcador: uma política com "CONTA_AQUI" no lugar do ARN
+# seria aceita pela AWS como um ARN que não casa com nada, e o resultado seria
+# um `terraform apply` falhando com AccessDenied bem longe daqui.
+case "$POLITICA" in
+  *CONTA_AQUI* | *REGIAO_AQUI*)
+    morrer "marcador não substituído na política; não vou aplicar algo quebrado" ;;
+esac
+
 aws iam put-role-policy --role-name "$NOME_ROLE" \
   --policy-name minigrid-cicd --policy-document "$POLITICA"
-ok "política aplicada"
+ok "política aplicada (IAM restrito a minigrid-*, SSM a /minigrid/*, EC2 a $REGIAO)"
 
 ARN="arn:aws:iam::${CONTA_ESPERADA}:role/${NOME_ROLE}"
 BUCKET_SUGERIDO="${AWS_BUCKET_NAME:-minigrid-tfstate-${CONTA_ESPERADA}}"
