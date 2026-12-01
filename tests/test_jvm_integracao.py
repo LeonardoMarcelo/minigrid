@@ -197,3 +197,56 @@ def test_o_worker_jvm_nao_esta_no_compose():
 
     compose = pathlib.Path("docker-compose.yml").read_text(encoding="utf-8")
     assert "worker-jvm" not in compose.split("services:")[1].split("networks:")[0]
+
+
+# ---------------------------------------------------------------------------
+# Portabilidade do build do worker JVM.
+#
+# Medido na instância Graviton: `systemctl start minigrid-worker-jvm` falhava
+# com "Source option 5 is no longer supported", vindo de
+# `maven-compiler-plugin:3.1`. O `pom.xml` declara
+# `<maven.compiler.release>21</maven.compiler.release>`, mas essa propriedade
+# só é honrada pelo plugin 3.6+; o 3.1 a ignora e cai no padrão dele, Java 5.
+#
+# A causa é a versão do plugin não estar fixada: o Maven liga a que vier do
+# super-POM da versão dele. Local, Maven 3.10.2, liga uma recente e tudo passa.
+# Na instância, Maven 3.8.4, liga a 3.1 e o worker nunca sobe. É o pior tipo
+# de defeito de build — invisível para quem desenvolve.
+
+
+def _plugins_do_pom() -> list[tuple[str, str | None]]:
+    import xml.etree.ElementTree as ET
+
+    pom = pathlib.Path(__file__).resolve().parent.parent / "worker-jvm" / "pom.xml"
+    ns = {"m": "http://maven.apache.org/POM/4.0.0"}
+    raiz = ET.parse(pom).getroot()
+    achados = []
+    for plugin in raiz.findall(".//m:build/m:plugins/m:plugin", ns):
+        artefato = plugin.findtext("m:artifactId", default="?", namespaces=ns)
+        versao = plugin.findtext("m:version", default=None, namespaces=ns)
+        achados.append((artefato, versao))
+    return achados
+
+
+def test_todo_plugin_do_build_tem_versao_fixada():
+    """Plugin sem versão é a versão que o Maven do HOST decidir."""
+    sem_versao = [a for a, v in _plugins_do_pom() if not v]
+    assert not sem_versao, (
+        f"plugins sem versão fixada: {sem_versao}. O Maven de cada máquina "
+        "ligaria uma versão diferente, e o build passaria aqui e falharia lá."
+    )
+
+
+def test_o_plugin_do_compilador_e_declarado_e_recente():
+    """`maven.compiler.release` só vale a partir do plugin 3.6."""
+    plugins = dict(_plugins_do_pom())
+    assert "maven-compiler-plugin" in plugins, (
+        "sem o plugin do compilador declarado, o Maven 3.8.4 da instância liga "
+        "a versão 3.1, que ignora `maven.compiler.release` e compila para Java 5"
+    )
+    versao = plugins["maven-compiler-plugin"]
+    maior, menor = (int(x) for x in versao.split(".")[:2])
+    assert (maior, menor) >= (3, 13), (
+        f"plugin do compilador na {versao}: abaixo de 3.13 há versões que não "
+        "honram `release` em todos os goals"
+    )

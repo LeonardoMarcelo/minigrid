@@ -63,6 +63,20 @@
   <build>
     <finalName>worker-jvm</finalName>
     <plugins>
+      <!-- Versão FIXADA, e não é zelo excessivo: sem ela o Maven liga a que
+           vier do super-POM da versão instalada. Na EC2 Graviton, com Maven
+           3.8.4, isso dá a 3.1 — que IGNORA `maven.compiler.release` e
+           compila para Java 5. O worker JVM nunca subiu lá por causa disto,
+           enquanto o build passava na máquina de desenvolvimento, com Maven
+           3.10.2. Build que depende do Maven do host não é reprodutível. -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <version>3.13.0</version>
+        <configuration>
+          <release>${maven.compiler.release}</release>
+        </configuration>
+      </plugin>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-surefire-plugin</artifactId>
