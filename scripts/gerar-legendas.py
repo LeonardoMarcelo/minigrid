@@ -132,7 +132,8 @@ CENAS: list[tuple[int, str, int, list[str]]] = [
             "cancelou o consumo, publicou migrada e devolveu a tarefa à fila.",
             "A ordem importa: cancelar o consumo primeiro é o que impede "
             "o broker de devolver a tarefa ao nó que está morrendo.",
-            "Outro nó pegou a tarefa e retomou do progresso que está na tela, não de zero. O identificador não mudou.",
+            "Outro nó pegou a tarefa e retomou do progresso que está na tela.",
+            "Não de zero. E o identificador não mudou.",
             "Para o cliente é a mesma tarefa: ele viu um evento migrada e o progresso continuar.",
             "E o resultado é idêntico ao de uma execução sem interrupção. "
             "Migrar não trocou correção por disponibilidade.",

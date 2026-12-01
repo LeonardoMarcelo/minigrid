@@ -295,208 +295,208 @@ primeiro é o que impede o broker de
 devolver a tarefa ao nó que está morrendo.
 
 65
-00:05:31,679 --> 00:05:37,321
+00:05:31,679 --> 00:05:36,250
 Outro nó pegou a tarefa e retomou do
-progresso que está na tela, não de zero. O
+progresso que está na tela.
 
 66
-00:05:37,671 --> 00:05:39,386
-identificador não mudou.
+00:05:36,600 --> 00:05:39,529
+Não de zero. E o identificador não mudou.
 
 67
-00:05:39,736 --> 00:05:45,664
+00:05:39,879 --> 00:05:45,807
 Para o cliente é a mesma tarefa: ele viu
 um evento migrada e o progresso continuar.
 
 68
-00:05:46,014 --> 00:05:51,086
+00:05:46,157 --> 00:05:51,229
 E o resultado é idêntico ao de uma
 execução sem interrupção. Migrar não
 
 69
-00:05:51,436 --> 00:05:54,007
+00:05:51,579 --> 00:05:54,150
 trocou correção por disponibilidade.
 
 70
-00:05:54,357 --> 00:06:00,357
+00:05:54,500 --> 00:06:00,500
 Além do desligamento ordenado, a migração
 dispara por morte abrupta do nó, e aí quem
 
 71
-00:06:00,707 --> 00:06:02,707
+00:06:00,850 --> 00:06:02,850
 devolve a tarefa é o broker;
 
 72
-00:06:03,057 --> 00:06:08,700
+00:06:03,200 --> 00:06:08,843
 e por sobrecarga, quando o detector lê o
 cpu.max do cgroup e o trabalhador pede
 
 73
-00:06:09,050 --> 00:06:10,650
+00:06:09,193 --> 00:06:10,793
 para ser substituído.
 
 74
-00:06:11,000 --> 00:06:16,357
+00:06:11,143 --> 00:06:16,500
 Agora o caso mais forte: a mesma tarefa
 cruzando de ARM para x86 no meio da
 
 75
-00:06:16,707 --> 00:06:18,307
+00:06:16,850 --> 00:06:18,450
 execução.
 
 76
-00:06:18,657 --> 00:06:24,443
+00:06:18,800 --> 00:06:24,586
 A mesma tarefa, o mesmo identificador, o
 mesmo checkpoint, e duas arquiteturas de
 
 77
-00:06:24,793 --> 00:06:26,436
+00:06:24,936 --> 00:06:26,579
 processador diferentes.
 
 78
-00:06:26,786 --> 00:06:30,929
+00:06:26,929 --> 00:06:31,071
 O estado foi escrito num Graviton ARM e
 lido num Xeon x86.
 
 79
-00:06:31,279 --> 00:06:36,064
+00:06:31,421 --> 00:06:36,207
 Isso só funciona porque o checkpoint é
 JSON com inteiros e strings.
 
 80
-00:06:36,414 --> 00:06:41,414
+00:06:36,557 --> 00:06:41,557
 Nada de ponto flutuante, cuja
 representação eu não controlo, e nada de
 
 81
-00:06:41,764 --> 00:06:45,121
+00:06:41,907 --> 00:06:45,264
 tupla, que não sobrevive à ida e volta em
 JSON.
 
 82
-00:06:47,471 --> 00:06:52,614
+00:06:47,614 --> 00:06:52,757
 Por último, o requisito F. Vou matar a
 réplica principal do coordenador.
 
 83
-00:06:52,964 --> 00:06:58,036
+00:06:53,107 --> 00:06:58,179
 O líder morreu sem avisar ninguém. Não
 teria como: a morte foi abrupta.
 
 84
-00:06:58,386 --> 00:07:03,671
+00:06:58,529 --> 00:07:03,814
 A sessão dele no Consul deixa de ser
 renovada, expira, e o Consul libera o
 
 85
-00:07:04,021 --> 00:07:05,621
+00:07:04,164 --> 00:07:05,764
 lock.
 
 86
-00:07:05,971 --> 00:07:11,043
+00:07:06,114 --> 00:07:11,186
 O standby, que estava parado numa consulta
 bloqueante, acorda e assume.
 
 87
-00:07:11,393 --> 00:07:15,821
+00:07:11,536 --> 00:07:15,964
 Medido nestas instâncias: vinte segundos
 para a morte abrupta.
 
 88
-00:07:16,171 --> 00:07:21,671
+00:07:16,314 --> 00:07:21,814
 E o número tem história: o documento de
 design prometia dez, o TTL da sessão,
 
 89
-00:07:22,021 --> 00:07:27,450
+00:07:22,164 --> 00:07:27,593
 até descobrirmos que o Consul aplica até o
 dobro do TTL como margem antes de
 
 90
-00:07:27,800 --> 00:07:29,400
+00:07:27,943 --> 00:07:29,543
 invalidar a sessão.
 
 91
-00:07:29,750 --> 00:07:35,607
+00:07:29,893 --> 00:07:35,750
 Se a réplica sai de forma ordenada, ela
 própria libera o lock, e a troca leva dois
 
 92
-00:07:35,957 --> 00:07:37,557
+00:07:36,100 --> 00:07:37,700
 segundos.
 
 93
-00:07:37,907 --> 00:07:43,121
+00:07:38,050 --> 00:07:43,264
 O sistema não tem como distinguir um
 processo morto de um processo lento.
 
 94
-00:07:43,471 --> 00:07:49,114
+00:07:43,614 --> 00:07:49,257
 O TTL é exatamente essa aposta: vinte
 segundos sem aceitar submissões, em troca
 
 95
-00:07:49,464 --> 00:07:51,321
+00:07:49,607 --> 00:07:51,464
 de nunca ter dois líderes.
 
 96
-00:07:51,671 --> 00:07:57,029
+00:07:51,814 --> 00:07:57,171
 E o cliente continua submetendo, sem
 reconfigurar nada. Ele resolve o líder
 
 97
-00:07:57,379 --> 00:08:00,021
+00:07:57,521 --> 00:08:00,164
 pelo serviço de nomes a cada chamada.
 
 98
-00:08:02,371 --> 00:08:07,514
+00:08:02,514 --> 00:08:07,657
 Resumindo: o cliente submeteu tarefas sem
 nunca saber onde elas rodavam.
 
 99
-00:08:07,864 --> 00:08:13,364
+00:08:08,007 --> 00:08:13,507
 Elas executaram em contêineres de duas
 arquiteturas diferentes e numa máquina
 
 100
-00:08:13,714 --> 00:08:15,314
+00:08:13,857 --> 00:08:15,457
 virtual de processo.
 
 101
-00:08:15,664 --> 00:08:20,093
+00:08:15,807 --> 00:08:20,236
 Uma delas trocou de nó no meio da execução
 e terminou correta.
 
 102
-00:08:20,443 --> 00:08:24,514
+00:08:20,586 --> 00:08:24,657
 E o coordenador foi substituído sem a
 aplicação perceber.
 
 103
-00:08:24,864 --> 00:08:30,721
+00:08:25,007 --> 00:08:30,864
 E tudo isso foi medido pelo interceptador
 do middleware: método, origem e tempo de
 
 104
-00:08:31,071 --> 00:08:32,857
+00:08:31,214 --> 00:08:33,000
 resposta de cada chamada.
 
 105
-00:08:33,207 --> 00:08:38,636
+00:08:33,350 --> 00:08:38,779
 O painel é outro processo e não enxerga a
 memória do coordenador, então cada
 
 106
-00:08:38,986 --> 00:08:42,486
+00:08:39,129 --> 00:08:42,629
 registro viaja até aqui pela exchange de
 eventos.
 
 107
-00:08:42,836 --> 00:08:48,407
+00:08:42,979 --> 00:08:48,550
 O requisito do interceptador servindo ao
 requisito da publicação e assinatura.
 
 108
-00:08:48,757 --> 00:08:53,043
+00:08:48,900 --> 00:08:53,186
 E desligo as instâncias, porque crédito de
 nuvem não espera.
