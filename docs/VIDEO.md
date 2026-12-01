@@ -282,7 +282,8 @@ ID=$(docker compose run --rm -T cliente submeter /tarefas/monte_carlo_pi.py \
 docker compose run --rm cliente acompanhar $ID &
 ```
 
-**Esperar o progresso passar de 0,30.** Mostrar o checkpoint gravado:
+**Esperar o primeiro checkpoint aparecer** (o `demo.sh` espera por você e
+imprime o valor). Mostrar o checkpoint gravado:
 
 ```bash
 curl -s "http://localhost:8500/v1/kv/minigrid/checkpoints/$ID?raw=true" | jq
@@ -312,8 +313,8 @@ docker start minigrid-trabalhador
 **Mostrar:** o painel, o progresso **retomando de onde parou** — não de zero — e
 a coluna `trabalhador` mudando de nome.
 
-> *"Outro nó pegou a tarefa e retomou de trinta por cento. O identificador não
-> mudou. Para o cliente, é a mesma tarefa: ele viu um evento `migrada` e o
+> *"Outro nó pegou a tarefa e retomou do progresso que está na tela — não de
+> zero. O identificador não mudou. Para o cliente, é a mesma tarefa: ele viu um evento `migrada` e o
 > progresso continuar."*
 
 ```bash
@@ -357,7 +358,7 @@ docker compose run --rm cliente acompanhar $ID &
 **Mostrar:** painel, coluna `arquitetura` = **`aarch64`**. Só o nó ARM existia
 para pegar.
 
-**Esperar o progresso passar de 0,30.** Religue o x86 e mate o ARM:
+**Esperar o primeiro checkpoint.** Religue o x86 e mate o ARM:
 
 ```bash
 docker start minigrid-trabalhador                      # na EC2-A
