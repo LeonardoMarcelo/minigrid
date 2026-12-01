@@ -106,6 +106,34 @@ jobs:
           # comando por título de PR ou nome de branch.
           CRIAR: ${{ github.event.inputs.criar_instancias || 'false' }}
 
+      - name: Redigir endereços IP antes de comentar
+        if: github.event_name == 'pull_request'
+        # Este repositório é PÚBLICO, e o passo seguinte publica o plano inteiro
+        # como comentário de pull request. Com o segredo IPS_PERMITIDOS
+        # configurado, o plano contém as regras do security group com o /32 de
+        # CASA de cada integrante — dado pessoal, num comentário que qualquer
+        # pessoa lê, apontando para onde mora um Consul sem autenticação.
+        #
+        # O `email_alerta` já estava protegido por ser variável `sensitive`. Os
+        # IPs não podem ser `sensitive`: a lista alimenta um `for_each` no
+        # módulo de rede, e o Terraform recusa valor sensível ali. Então a
+        # redação acontece aqui, no texto, antes de sair.
+        #
+        # Redige TODO IPv4, inclusive os CIDR da VPC, que são inofensivos:
+        # distinguir caso a caso é frágil, e quem revisa o plano lê os CIDR da
+        # rede direto nos arquivos .tf.
+        run: |
+          set -o pipefail
+          # Redireciona para outro arquivo em vez de usar `sed -i`: a opção de
+          # edição no lugar tem sintaxe DIFERENTE no BSD sed (macOS) e no GNU
+          # sed (este runner), e confiar em "funciona no runner" sem poder
+          # testar fora dele é como vários defeitos deste projeto nasceram.
+          # Assim roda igual nos dois, e dá para verificar antes de empurrar.
+          sed -E 's#([0-9]{1,3}\.){3}[0-9]{1,3}(/[0-9]{1,2})?#<endereço redigido>#g' \
+            plano.txt > plano-redigido.txt
+          mv plano-redigido.txt plano.txt
+          echo "endereços IP redigidos do plano que vai ao comentário público"
+
       - name: Comentar o plano no PR
         if: github.event_name == 'pull_request'
         uses: actions/github-script@v7
