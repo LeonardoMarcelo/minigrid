@@ -241,10 +241,35 @@ def test_ajuda_do_demo_nao_vaza_codigo() -> None:
 
 
 def test_demo_aceita_fixar_afinidade() -> None:
-    """Quem só tem um terminal precisa forçar a tarefa no trabalhador local."""
+    """Fixar a arquitetura impede o nó da outra instância de pegar a tarefa."""
     texto = DEMO.read_text(encoding="utf-8")
     assert "--afinidade)" in texto
     assert 'AFIN=(--afinidade "$AFINIDADE")' in texto
+
+
+def test_demo_sobe_segundo_trabalhador_para_migracao_num_terminal() -> None:
+    """Afinidade sozinha não gera migração — verificado num ensaio real.
+
+    Com `--afinidade amd64` a tarefa foi para a fila da arquitetura local, que
+    tem um único consumidor. Desligá-lo devolveu a tarefa à fila, e ela esperou
+    o MESMO contêiner voltar, com o mesmo identificador de trabalhador. O
+    script relatou "nenhuma migração observada", corretamente. Para haver
+    migração é preciso um segundo consumidor apto.
+    """
+    texto = DEMO.read_text(encoding="utf-8")
+    assert "--trabalhador-extra)" in texto
+    assert "minigrid-trabalhador-extra" in texto
+    # `compose run` porque `container_name` no serviço impede `--scale`.
+    assert "docker compose run -d --no-deps --name minigrid-trabalhador-extra" in texto
+    # E o extra tem de ser removido no fim, senão ele sobrevive à cena.
+    assert "docker rm -f minigrid-trabalhador-extra" in texto
+
+
+def test_demo_acha_o_conteiner_pela_identidade_do_trabalhador() -> None:
+    """Com dois trabalhadores na mesma arquitetura, a arquitetura não distingue."""
+    texto = DEMO.read_text(encoding="utf-8")
+    assert "conteiner_do_trabalhador" in texto
+    assert "{{.Config.Hostname}}" in texto
 
 
 @pytest.mark.parametrize("script", sorted(LIB.glob("*.py")))
