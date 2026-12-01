@@ -37,6 +37,14 @@ done
 CLIENTE=(docker compose run --rm -T cliente)
 rodar_cliente() { "${CLIENTE[@]}" "$@" 2>/dev/null; }
 
+# Formatação em script à parte, e não em `python3 -c`: o one-liner que vivia
+# aqui tinha erro de sintaxe e `|| true` o escondia por várias execuções.
+mostrar_fila() {
+  curl -s -u "${RABBITMQ_DEFAULT_USER:-minigrid}:${RABBITMQ_DEFAULT_PASS:-minigrid}" \
+    "localhost:15672/api/queues/%2F/$1" \
+    | python3 "$RAIZ/scripts/lib/mostrar_fila.py"
+}
+
 narrar() {
   printf "\n\033[1;36m▶ %s\033[0m\n" "$*"
   [ "$PAUSAR" = "sim" ] && { printf "  (enter para seguir) "; read -r _; }
@@ -73,9 +81,9 @@ if quer_cena 2; then
 
   narrar "A tarefa passou pela FILA DURÁVEL. Veja na interface do RabbitMQ:"
   echo "  http://localhost:15672  (minigrid / minigrid)"
-  curl -s -u minigrid:minigrid \
-    'localhost:15672/api/queues/%2F/minigrid.tarefas.python.qualquer' \
-    | python3 -c 'import sys,json;d=json.load(sys.stdin);print(f"  prontas={d.get(\"messages_ready\",0)} em_voo={d.get(\"messages_unacknowledged\",0)}")' 2>/dev/null || true
+  mostrar_fila minigrid.tarefas.python.qualquer
+  echo "  Os trabalhadores consomem na hora, então 'esperando' quase sempre é"
+  echo "  zero — o que prova a travessia é 'publicadas', que só cresce."
 
   narrar "Acompanhar é um FLUXO: os estados chegam sem o cliente pedir"
   rodar_cliente acompanhar "$ID" | head -12
@@ -99,9 +107,18 @@ if quer_cena 3; then
     aviso "gere o jar antes: ./scripts/gerar-tarefa-jvm.sh"
   echo
   echo "  A tarefa está ACEITA e ESPERANDO na fila. Confira:"
-  curl -s -u minigrid:minigrid \
-    'localhost:15672/api/queues/%2F/minigrid.tarefas.jvm.qualquer' \
-    | python3 -c 'import sys,json;print("    mensagens na fila jvm:",json.load(sys.stdin).get("messages",0))' 2>/dev/null || true
+  # Espera o contador instantâneo refletir a publicação: a API de
+  # gerenciamento atualiza em intervalos, e consultar logo após submeter
+  # mostrava zero mesmo havendo mensagem — foi o que fez esta cena parecer
+  # vazia no primeiro ensaio.
+  for _ in $(seq 1 8); do
+    n="$(curl -s -u minigrid:minigrid \
+      'localhost:15672/api/queues/%2F/minigrid.tarefas.jvm.qualquer' \
+      | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d.get("messages_ready", 0))' 2>/dev/null || echo 0)"
+    [ "$n" != "0" ] && break
+    sleep 2
+  done
+  mostrar_fila minigrid.tarefas.jvm.qualquer
   echo
   echo "  O worker JVM roda na OUTRA instância (a Graviton), fora do compose —"
   echo "  é a exigência do requisito G. Ligue-o lá, por SSM:"
