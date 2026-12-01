@@ -309,3 +309,20 @@ def test_demo_oferece_limpar_ensaios_anteriores() -> None:
 @pytest.mark.parametrize("script", sorted(LIB.glob("*.py")))
 def test_scripts_da_lib_sao_sintaticamente_validos(script: pathlib.Path) -> None:
     compile(script.read_text(encoding="utf-8"), str(script), "exec")
+
+
+def test_cena3_acompanha_a_tarefa_jvm_ate_o_fim() -> None:
+    """O requisito D pede tarefas EXECUTADAS em dois tipos de ambiente.
+
+    Contêiner x86 e contêiner ARM são duas ARQUITETURAS do mesmo tipo; a JVM
+    é o segundo TIPO. A cena anunciava a tarefa JVM aceita na fila e parava
+    ali — o que prova o requisito C, desacoplamento no tempo, e não o D. Agora
+    ela espera o estado terminal e diz quem executou.
+    """
+    texto = DEMO.read_text(encoding="utf-8")
+    assert "executada na JVM" in texto
+    assert "nenhum worker JVM consumiu" in texto, (
+        "sem o caminho negativo, a cena trava ou mente quando o worker não subiu"
+    )
+    # E o estado tem de vir do serviço de nomes, não de suposição.
+    assert "tarefas/$IDJ/estado" in texto

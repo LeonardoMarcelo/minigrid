@@ -151,10 +151,12 @@ if quer_cena 3; then
     --afinidade arm64 --entrada '{"amostras": 500000, "semente": 7}' | tr -d '\r'
 
   narrar "Tarefa na MÁQUINA VIRTUAL DE PROCESSO (JVM), fora de contêiner"
-  rodar_cliente submeter /tarefas/MonteCarloPi.jar --runtime jvm || \
-    aviso "gere o jar antes: ./scripts/gerar-tarefa-jvm.sh"
+  IDJ="$(rodar_cliente submeter /tarefas/MonteCarloPi.jar --runtime jvm | tr -d '\r')"
+  [ -n "$IDJ" ] || aviso "gere o jar antes: ./scripts/gerar-tarefa-jvm.sh"
+  ok "id_tarefa = $IDJ"
   echo
-  echo "  A tarefa está ACEITA e ESPERANDO na fila. Confira:"
+  echo "  Enquanto nenhum worker JVM existir, ela ESPERA na fila — aceita, não"
+  echo "  recusada. É o desacoplamento no tempo do requisito C:"
   # Espera o contador instantâneo refletir a publicação: a API de
   # gerenciamento atualiza em intervalos, e consultar logo após submeter
   # mostrava zero mesmo havendo mensagem — foi o que fez esta cena parecer
@@ -166,11 +168,33 @@ if quer_cena 3; then
     sleep 2
   done
   mostrar_fila minigrid.tarefas.jvm.qualquer
-  echo
-  echo "  O worker JVM roda na OUTRA instância (a Graviton), fora do compose —"
-  echo "  é a exigência do requisito G. Ligue-o lá, por SSM:"
-  echo "    sudo systemctl start minigrid-worker-jvm"
-  echo "  e a tarefa é absorvida sozinha, sem ninguém reconfigurar nada."
+
+  # Acompanha até o estado terminal, em vez de só anunciar que a tarefa foi
+  # aceita. O enunciado pede tarefas EXECUTADAS em dois tipos de ambiente, e
+  # contêiner x86 mais contêiner ARM são duas arquiteturas do MESMO tipo — a
+  # JVM é que é o segundo tipo. Mostrar a fila e parar ali provava o requisito
+  # C, não o D.
+  narrar "O worker JVM vive FORA do compose, na outra instância (requisito G)"
+  for _ in $(seq 1 30); do
+    EJ="$(curl -s "localhost:8500/v1/kv/minigrid/tarefas/$IDJ/estado?raw=true" \
+          | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d.get("estado",""), d.get("trabalhador",""), d.get("arquitetura",""))' 2>/dev/null)"
+    case "$EJ" in concluida*|falhou*) break ;; esac
+    sleep 2
+  done
+  case "$EJ" in
+    concluida*)
+      ok "executada na JVM: $EJ"
+      echo "  Mesmo middleware, mesma fila, mesmo cliente — outro tipo de"
+      echo "  ambiente virtualizado. A JVM é uma máquina virtual de PROCESSO:"
+      echo "  o bytecode é a arquitetura abstrata, e o JIT traduz para a real."
+      ;;
+    *)
+      aviso "nenhum worker JVM consumiu a tarefa ainda."
+      echo "  Ligue-o na instância Graviton, por SSM:"
+      echo "    sudo systemctl start minigrid-worker-jvm"
+      echo "  e ela é absorvida sozinha, sem ninguém reconfigurar nada."
+      ;;
+  esac
 fi
 
 # ---------------------------------------------------------------------------
