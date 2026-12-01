@@ -63,10 +63,22 @@ public final class WorkerJvm {
 
         ConnectionFactory fabrica = new ConnectionFactory();
         fabrica.setUri(amqpUrl);
+        // `amqp://u:s@host:5672/` tem caminho VAZIO, e em AMQP isso é o vhost
+        // "", não o padrão "/". O pika normaliza sozinho; o cliente Java não.
+        // A mesma variável RABBITMQ servia os trabalhadores Python e derrubava
+        // este com `NOT_ALLOWED - vhost  not found` — dois espaços, porque o
+        // nome estava vazio. Normalizar aqui mantém UMA configuração para os
+        // dois runtimes, que é o ponto do projeto.
+        fabrica.setVirtualHost(vhostEfetivo(fabrica.getVirtualHost()));
         fabrica.setRequestedHeartbeat(30);
         fabrica.setAutomaticRecoveryEnabled(true);
         this.conexao = fabrica.newConnection("minigrid-worker-jvm");
         this.canal = conexao.createChannel();
+    }
+
+    /** Vhost vazio é o padrão "/", como o cliente Python entende. */
+    static String vhostEfetivo(String declarado) {
+        return (declarado == null || declarado.isEmpty()) ? "/" : declarado;
     }
 
     private static String hostname() {
