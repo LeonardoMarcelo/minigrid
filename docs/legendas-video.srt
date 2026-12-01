@@ -1,0 +1,496 @@
+1
+00:00:00,000 --> 00:00:04,786
+MiniGrid: um middleware para executar
+tarefas em nós heterogêneos e
+
+2
+00:00:05,136 --> 00:00:06,736
+virtualizados.
+
+3
+00:00:07,086 --> 00:00:11,014
+O usuário submete uma tarefa e recebe um
+identificador.
+
+4
+00:00:11,364 --> 00:00:17,436
+Ele não sabe, e não tem como saber, em que
+máquina ela vai rodar, em que arquitetura,
+
+5
+00:00:17,786 --> 00:00:19,786
+nem em que ambiente virtual.
+
+6
+00:00:20,136 --> 00:00:26,136
+Se o nó que a executava for desligado, ela
+retoma em outro, de outra arquitetura, do
+
+7
+00:00:26,486 --> 00:00:28,086
+ponto onde parou.
+
+8
+00:00:30,436 --> 00:00:32,864
+A infraestrutura inteira é código.
+
+9
+00:00:33,214 --> 00:00:38,857
+Duas instâncias, uma x86 e uma ARM, a
+rede, o registro de imagens e o orçamento
+
+10
+00:00:39,207 --> 00:00:40,807
+com alertas.
+
+11
+00:00:41,157 --> 00:00:46,514
+O apply anterior, o gratuito, já tinha
+armado as guardas de custo: o alarme
+
+12
+00:00:46,864 --> 00:00:49,364
+existe antes de haver o que gastar.
+
+13
+00:00:49,714 --> 00:00:55,000
+Um arquivo docker-compose.yml, um docker
+compose up. Esta é a exigência do
+
+14
+00:00:55,350 --> 00:00:56,950
+requisito G.
+
+15
+00:00:57,300 --> 00:01:01,229
+Repare que nenhum trabalhador tem endereço
+configurado.
+
+16
+00:01:01,579 --> 00:01:07,079
+Eles se registram sozinhos no serviço de
+nomes, e vão além: não escutam porta
+
+17
+00:01:07,429 --> 00:01:09,786
+alguma, são consumidores de fila.
+
+18
+00:01:10,136 --> 00:01:12,993
+Não há endereço para o cliente conhecer.
+
+19
+00:01:13,343 --> 00:01:18,557
+E aqui estão as duas réplicas do
+coordenador. Só uma carrega a tag líder.
+
+20
+00:01:18,907 --> 00:01:21,693
+Ela ganhou um lock de sessão no Consul.
+
+21
+00:01:45,000 --> 00:01:50,857
+Submeter é uma chamada remota em gRPC, e
+ela é assíncrona: devolve o identificador
+
+22
+00:01:51,207 --> 00:01:52,807
+na hora.
+
+23
+00:01:53,157 --> 00:01:58,800
+O identificador voltou em milissegundos,
+para uma tarefa que vai levar minutos.
+
+24
+00:01:59,150 --> 00:02:02,221
+O coordenador publicou na fila e
+respondeu.
+
+25
+00:02:02,571 --> 00:02:06,071
+A fila é durável e as mensagens são
+persistentes.
+
+26
+00:02:06,421 --> 00:02:12,279
+Se nenhum trabalhador estivesse de pé, a
+tarefa esperaria aqui: é o desacoplamento
+
+27
+00:02:12,629 --> 00:02:14,343
+no tempo do requisito C.
+
+28
+00:02:14,693 --> 00:02:20,336
+Acompanhar é um fluxo. O servidor empurra
+cada mudança de estado; o cliente não
+
+29
+00:02:20,686 --> 00:02:22,286
+consulta em laço.
+
+30
+00:02:22,636 --> 00:02:28,564
+E eu nunca passei endereço de coordenador
+nenhum para este comando, só o serviço de
+
+31
+00:02:28,914 --> 00:02:30,514
+nomes.
+
+32
+00:02:30,864 --> 00:02:36,864
+É a transparência de localização, e há um
+teste que verifica a assinatura da fachada
+
+33
+00:02:37,214 --> 00:02:40,429
+para garantir que ela não aceite um
+endereço.
+
+34
+00:02:55,000 --> 00:03:00,571
+O requisito D pede pelo menos dois tipos
+de virtualização, e ao menos um nó em
+
+35
+00:03:00,921 --> 00:03:03,564
+arquitetura de processador diferente.
+
+36
+00:03:03,914 --> 00:03:05,843
+Primeiro, contêiner x86_64.
+
+37
+00:03:06,193 --> 00:03:10,979
+Segundo, contêiner aarch64, num
+processador Graviton. Sem emulação.
+
+38
+00:03:11,329 --> 00:03:16,543
+E, curiosamente, o Graviton é mais barato
+por hora que o x86 equivalente.
+
+39
+00:03:16,893 --> 00:03:22,536
+O terceiro ambiente é a JVM, uma máquina
+virtual de processo. E ela não está no
+
+40
+00:03:22,886 --> 00:03:24,486
+docker-compose.
+
+41
+00:03:24,836 --> 00:03:30,764
+O requisito G manda que o ambiente que não
+é contêiner seja iniciado por um script,
+
+42
+00:03:31,114 --> 00:03:34,400
+e que o sistema funcione antes de ele
+existir.
+
+43
+00:03:34,750 --> 00:03:40,036
+A tarefa está aceita, na fila, esperando.
+Isto é o oposto de ser recusada.
+
+44
+00:03:40,386 --> 00:03:45,243
+Uma grade que rejeitasse trabalho por
+falta de nó adequado não teria
+
+45
+00:03:45,593 --> 00:03:47,807
+desacoplamento no tempo nenhum.
+
+46
+00:03:48,157 --> 00:03:50,229
+Agora ligo o trabalhador JVM.
+
+47
+00:03:50,579 --> 00:03:56,293
+O sistema o absorveu sozinho. Ninguém
+reconfigurou nada, ninguém reiniciou nada.
+
+48
+00:03:56,643 --> 00:04:02,000
+E não é um caso especial no código:
+trabalhadores são consumidores de fila,
+
+49
+00:04:02,350 --> 00:04:07,921
+e o sistema nunca consulta uma lista de
+nós para decidir se aceita uma tarefa.
+
+50
+00:04:08,271 --> 00:04:13,557
+Os três ambientes, medidos nesta
+infraestrutura: contêiner ARM nativo, 253
+
+51
+00:04:13,907 --> 00:04:15,507
+milissegundos.
+
+52
+00:04:15,857 --> 00:04:19,429
+Contêiner x86 emulado, 341. JVM, 32
+milissegundos.
+
+53
+00:04:19,779 --> 00:04:24,707
+A JVM é a mais rápida porque o JIT compila
+o laço para código nativo.
+
+54
+00:04:25,057 --> 00:04:30,343
+O contêiner emulado é o mais lento, e a
+diferença é o preço da tradução de
+
+55
+00:04:30,693 --> 00:04:33,479
+instruções, não da virtualização em si.
+
+56
+00:04:50,000 --> 00:04:55,643
+Agora o requisito E. Uma tarefa longa, e
+eu desligo o trabalhador no meio dela.
+
+57
+00:04:55,993 --> 00:05:01,493
+Este é o checkpoint. Note que não há um
+único número de ponto flutuante aqui.
+
+58
+00:05:01,843 --> 00:05:05,986
+O progresso é string decimal e os
+contadores são inteiros.
+
+59
+00:05:06,336 --> 00:05:12,121
+E não é só convenção: há validação que
+recusa float e tuple na hora de gravar, no
+
+60
+00:05:12,471 --> 00:05:14,071
+Python e no Java.
+
+61
+00:05:14,421 --> 00:05:20,279
+O trabalhador recebeu SIGTERM. Antes de
+sair, cancelou o consumo, publicou migrada
+
+62
+00:05:20,629 --> 00:05:22,557
+e devolveu a tarefa à fila.
+
+63
+00:05:22,907 --> 00:05:27,979
+A ordem importa: cancelar o consumo
+primeiro é o que impede o broker de
+
+64
+00:05:28,329 --> 00:05:31,329
+devolver a tarefa ao nó que está morrendo.
+
+65
+00:05:31,679 --> 00:05:36,964
+Outro nó pegou a tarefa e retomou de
+trinta por cento. O identificador não
+
+66
+00:05:37,314 --> 00:05:38,914
+mudou.
+
+67
+00:05:39,264 --> 00:05:45,193
+Para o cliente é a mesma tarefa: ele viu
+um evento migrada e o progresso continuar.
+
+68
+00:05:45,543 --> 00:05:50,614
+E o resultado é idêntico ao de uma
+execução sem interrupção. Migrar não
+
+69
+00:05:50,964 --> 00:05:53,536
+trocou correção por disponibilidade.
+
+70
+00:05:53,886 --> 00:05:59,886
+Além do desligamento ordenado, a migração
+dispara por morte abrupta do nó, e aí quem
+
+71
+00:06:00,236 --> 00:06:02,236
+devolve a tarefa é o broker;
+
+72
+00:06:02,586 --> 00:06:08,229
+e por sobrecarga, quando o detector lê o
+cpu.max do cgroup e o trabalhador pede
+
+73
+00:06:08,579 --> 00:06:10,179
+para ser substituído.
+
+74
+00:06:10,529 --> 00:06:15,886
+Agora o caso mais forte: a mesma tarefa
+cruzando de ARM para x86 no meio da
+
+75
+00:06:16,236 --> 00:06:17,836
+execução.
+
+76
+00:06:18,186 --> 00:06:23,971
+A mesma tarefa, o mesmo identificador, o
+mesmo checkpoint, e duas arquiteturas de
+
+77
+00:06:24,321 --> 00:06:25,964
+processador diferentes.
+
+78
+00:06:26,314 --> 00:06:30,457
+O estado foi escrito num Graviton ARM e
+lido num Xeon x86.
+
+79
+00:06:30,807 --> 00:06:35,593
+Isso só funciona porque o checkpoint é
+JSON com inteiros e strings.
+
+80
+00:06:35,943 --> 00:06:40,943
+Nada de ponto flutuante, cuja
+representação eu não controlo, e nada de
+
+81
+00:06:41,293 --> 00:06:44,650
+tupla, que não sobrevive à ida e volta em
+JSON.
+
+82
+00:06:47,000 --> 00:06:52,143
+Por último, o requisito F. Vou matar a
+réplica principal do coordenador.
+
+83
+00:06:52,493 --> 00:06:57,564
+O líder morreu sem avisar ninguém. Não
+teria como: a morte foi abrupta.
+
+84
+00:06:57,914 --> 00:07:03,200
+A sessão dele no Consul deixa de ser
+renovada, expira, e o Consul libera o
+
+85
+00:07:03,550 --> 00:07:05,150
+lock.
+
+86
+00:07:05,500 --> 00:07:10,571
+O standby, que estava parado numa consulta
+bloqueante, acorda e assume.
+
+87
+00:07:10,921 --> 00:07:13,350
+Medimos esse prazo: 25,5 segundos.
+
+88
+00:07:13,700 --> 00:07:19,700
+Vinte vírgula um até o lock ser liberado,
+e dois vírgula dois até o standby adquiri-
+
+89
+00:07:20,050 --> 00:07:21,650
+lo.
+
+90
+00:07:22,000 --> 00:07:26,429
+E o número tem história: o documento de
+design prometia vinte,
+
+91
+00:07:26,779 --> 00:07:32,207
+até descobrirmos que o Consul aplica até o
+dobro do TTL como margem antes de
+
+92
+00:07:32,557 --> 00:07:34,157
+invalidar a sessão.
+
+93
+00:07:34,507 --> 00:07:40,221
+A primeira versão do laço levava trinta e
+três segundos, porque desperdiçava uma
+
+94
+00:07:40,571 --> 00:07:43,286
+janela inteira de consulta bloqueante.
+
+95
+00:07:43,636 --> 00:07:48,993
+E o cliente continua submetendo, sem
+reconfigurar nada. Ele resolve o líder
+
+96
+00:07:49,343 --> 00:07:51,986
+pelo serviço de nomes a cada chamada.
+
+97
+00:07:54,336 --> 00:07:59,479
+Resumindo: o cliente submeteu tarefas sem
+nunca saber onde elas rodavam.
+
+98
+00:07:59,829 --> 00:08:05,329
+Elas executaram em contêineres de duas
+arquiteturas diferentes e numa máquina
+
+99
+00:08:05,679 --> 00:08:07,279
+virtual de processo.
+
+100
+00:08:07,629 --> 00:08:12,057
+Uma delas trocou de nó no meio da execução
+e terminou correta.
+
+101
+00:08:12,407 --> 00:08:16,479
+E o coordenador foi substituído sem a
+aplicação perceber.
+
+102
+00:08:16,829 --> 00:08:22,686
+E tudo isso foi medido pelo interceptador
+do middleware: método, origem e tempo de
+
+103
+00:08:23,036 --> 00:08:24,821
+resposta de cada chamada.
+
+104
+00:08:25,171 --> 00:08:30,600
+O painel é outro processo e não enxerga a
+memória do coordenador, então cada
+
+105
+00:08:30,950 --> 00:08:34,450
+registro viaja até aqui pela exchange de
+eventos.
+
+106
+00:08:34,800 --> 00:08:40,371
+O requisito do interceptador servindo ao
+requisito da publicação e assinatura.
+
+107
+00:08:40,721 --> 00:08:45,007
+E desligo as instâncias, porque crédito de
+nuvem não espera.

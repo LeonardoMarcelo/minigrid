@@ -224,7 +224,7 @@ uv pip install -e ".[dev]"
 cp .env.exemplo .env
 docker compose up -d --wait
 
-.venv/bin/python -m pytest tests/ -q          # 171 testes
+.venv/bin/python -m pytest tests/ -q          # 180 testes
 cd worker-jvm && mvn test                     # 13 testes Java
 ```
 

@@ -4,7 +4,11 @@ As cinco cenas que o enunciado exige, com o comando a digitar, o que a tela
 precisa mostrar e a frase a narrar. `./scripts/demo.sh` conduz as cenas 2 a 5
 com pausas, para a gravação sair sem digitação ao vivo.
 
-**Duração alvo:** 6 a 8 minutos.
+**Duração:** a narração completa, medida pelo gerador de legendas, dá **8,8
+minutos de fala**. Com o tempo de execução dos comandos, o vídeo fica entre 10
+e 12 minutos. Para encurtar para 8, corte os blocos marcados *"se houver
+tempo"* e a tabela de medição da cena 3 — nenhum deles é exigido pelo
+enunciado.
 
 Todos os comandos deste roteiro rodam **dentro da EC2-A**, em `/opt/minigrid`,
 alcançada por `aws ssm start-session --target <id>`. Não há porta 22 aberta
@@ -40,15 +44,40 @@ neste projeto, e isso é parte do que se mostra.
 
 ## Cena 1 — inicialização e registro no serviço de nomes
 
-> *"Os componentes do MiniGrid sobem com um único comando. Esta é a exigência
-> do requisito G: um arquivo `docker-compose.yml`, um `docker compose up`."*
+A cena exige **três** coisas na tela, nesta ordem: a infraestrutura nascendo
+pelo Terraform, os componentes subindo por um comando só, e os nós aparecendo
+sozinhos no serviço de nomes.
 
-Na EC2-A o `user-data` já subiu tudo no *boot*. Para mostrar o comando sendo o
-comando, basta reexibir o estado:
+**Primeiro, a infraestrutura.** Grave o `apply` que acende as instâncias — é o
+único momento do vídeo em que a nuvem é criada:
 
 ```bash
+cd terraform/environments/demo
+terraform apply -var="criar_instancias=true"
+terraform output
+```
+
+> *"A infraestrutura inteira é código: duas instâncias, uma x86 e uma ARM, a
+> rede, o registro de imagens e o orçamento com alertas. Note que o apply
+> anterior, o gratuito, já tinha armado as guardas de custo — o alarme existe
+> antes de haver o que gastar."*
+
+**Mostrar:** o `terraform output` com as URLs do painel, do Consul e do
+RabbitMQ, e o custo por hora que ele imprime.
+
+**Segundo, os componentes.** Entre na EC2-A e suba a composição:
+
+```bash
+aws ssm start-session --target <id-da-ec2-a>
+cd /opt/minigrid
+docker compose up -d --wait
 docker compose ps
 ```
+
+> *"Um arquivo `docker-compose.yml`, um `docker compose up`. Esta é a exigência
+> do requisito G. O `user-data` já havia feito isso no boot, então aqui ele é
+> idempotente — e é de propósito: a instância é útil desde o primeiro apply,
+> sem esperar pipeline nenhum."*
 
 > *"Repare que nenhum trabalhador tem endereço configurado. Eles se registram
 > sozinhos no serviço de nomes — e na verdade vão além: não escutam porta
@@ -255,6 +284,58 @@ docker compose run --rm cliente resultado $ID
 > coordenador publica o evento — e por sobrecarga, quando o detector lê o
 > `cpu.max` do cgroup e o trabalhador pede para ser substituído."*
 
+### O caso mais forte: cruzar de ARM para x86 no meio da execução
+
+**Esta é a cena que não dá para deixar de fora.** Migrar entre dois contêineres
+da mesma arquitetura prova que o checkpoint funciona; migrar de `aarch64` para
+`x86_64` prova que ele é **neutro de arquitetura** — e é por isso que `float` e
+`tuple` são proibidos na gravação do checkpoint.
+
+Precisa de **duas sessões SSM abertas**: uma na EC2-A (x86) e uma na EC2-B
+(ARM). O truque é forçar quem pega a tarefa primeiro.
+
+Na EC2-A, derrube o trabalhador x86 para que só o ARM esteja disponível:
+
+```bash
+docker stop minigrid-trabalhador
+```
+
+Submeta com afinidade `qualquer` — não `arm64`. A afinidade tem de permitir as
+duas arquiteturas, senão a tarefa nunca poderia cruzar:
+
+```bash
+ID=$(docker compose run --rm -T cliente submeter /tarefas/monte_carlo_pi.py \
+     --entrada '{"amostras": 40000000, "semente": 7}')
+docker compose run --rm cliente acompanhar $ID &
+```
+
+**Mostrar:** painel, coluna `arquitetura` = **`aarch64`**. Só o nó ARM existia
+para pegar.
+
+**Esperar o progresso passar de 0,30.** Religue o x86 e mate o ARM:
+
+```bash
+docker start minigrid-trabalhador                      # na EC2-A
+docker stop minigrid-trabalhador-arm64                 # na EC2-B, outra sessão
+```
+
+**Mostrar, lado a lado:** o painel com o estado `migrada` e, logo depois, a
+coluna `arquitetura` da MESMA tarefa mudando de `aarch64` para **`x86_64`**,
+com o progresso continuando de onde estava.
+
+> *"A mesma tarefa, o mesmo identificador, o mesmo checkpoint — e duas
+> arquiteturas de processador diferentes. O estado foi escrito num Graviton ARM
+> e lido num Xeon x86. Isso só funciona porque o checkpoint é JSON com inteiros
+> e strings: nada de ponto flutuante, cuja representação eu não controlo, e
+> nada de tupla, que não sobrevive à ida e volta em JSON. A validação recusa os
+> dois na hora de GRAVAR, nos dois runtimes — no Python e no Java."*
+
+```bash
+docker compose run --rm cliente resultado $ID
+```
+
+> *"E o resultado é o mesmo que uma execução contínua daria."*
+
 ---
 
 ## Cena 5 — eleição de novo coordenador
@@ -333,6 +414,79 @@ docker compose run --rm cliente submeter /tarefas/contar_primos.py \
 - [ ] A troca de líder aparece no painel
 - [ ] O cliente submete com sucesso **depois** da troca
 - [ ] As instâncias foram desligadas ao fim
+
+---
+
+## Gravar e legendar
+
+### A legenda
+
+`docs/legendas-video.srt` traz a narração inteira — 107 legendas, no máximo duas
+linhas de 42 caracteres cada, que é o que cabe em tela sem cobrir o terminal.
+
+As marcações de tempo são **estimativas** enquanto o vídeo não existe. Depois de
+gravar, anote o instante real em que cada cena começa e regere:
+
+```bash
+./scripts/gerar-legendas.py --cena 1=32 --cena 2=118 --cena 3=190 \
+                            --cena 4=305 --cena 5=420 --cena 6=480
+```
+
+O texto da narração vive **dentro** do gerador, não no `.srt`. É o que impede a
+divergência clássica entre o roteiro e a legenda: corrigir uma fala num lugar
+corrige nos dois. O gerador também recusa produzir legendas sobrepostas — se a
+narração de uma cena não couber antes da seguinte, ele adia a próxima e avisa.
+
+Falando mais rápido ou mais devagar que o padrão de 14 caracteres por segundo:
+
+```bash
+./scripts/gerar-legendas.py --cps 17     # locução apressada
+./scripts/gerar-legendas.py --cps 12     # locução calma
+```
+
+### Gravar a tela (macOS)
+
+Nativo, sem instalar nada — `Shift`+`Command`+`5`, "Gravar tela inteira". Ou
+por linha de comando, com áudio do microfone:
+
+```bash
+ffmpeg -f avfoundation -framerate 30 -i "1:0" -c:v libx264 -preset veryfast \
+  -pix_fmt yuv420p -c:a aac minigrid-bruto.mp4
+```
+
+Confira antes os índices dos dispositivos na sua máquina — eles mudam:
+
+```bash
+ffmpeg -f avfoundation -list_devices true -i ""
+```
+
+### Juntar vídeo e legenda
+
+Duas opções, e a escolha importa:
+
+```bash
+# 1. Legenda ANEXADA: dá para ligar e desligar no player. Preferível.
+ffmpeg -i minigrid-bruto.mp4 -i docs/legendas-video.srt \
+  -c copy -c:s mov_text -metadata:s:s:0 language=por minigrid.mp4
+
+# 2. Legenda QUEIMADA na imagem: aparece em qualquer player, inclusive os que
+#    ignoram faixa de legenda. Mais seguro para entrega, e irreversível.
+ffmpeg -i minigrid-bruto.mp4 \
+  -vf "subtitles=docs/legendas-video.srt:force_style='FontSize=18,Outline=2'" \
+  -c:a copy minigrid.mp4
+```
+
+Para a entrega, a **queimada** é a aposta mais segura: não depende de o
+avaliador saber ligar a faixa de legenda.
+
+### Conferir a sincronia antes de entregar
+
+```bash
+ffprobe -v error -show_entries format=duration -of csv=p=0 minigrid.mp4
+```
+
+Compare com a última marcação do `.srt` (hoje, `00:08:45`). Se o vídeo for mais
+curto que a legenda, há fala sem imagem — regere com os `--cena` corretos.
 
 ### Nada sensível na tela
 
