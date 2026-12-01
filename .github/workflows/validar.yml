@@ -98,7 +98,23 @@ jobs:
       # pipeline sem que o resumo diga isso.
       - name: ImageMagick, o programa legado do requisito E
         run: |
-          sudo apt-get update -qq
+          # `update` com retentativa e tolerante a falha; `install` ESTRITO.
+          #
+          # A assimetria é deliberada. O espelho de pacotes do Ubuntu já
+          # derrubou este job uma vez, no meio de uma sincronização ("File has
+          # unexpected size... Mirror sync in progress?") — e só na arquitetura
+          # ARM, num commit que só mexia em documentação. Índice desatualizado
+          # é problema transitório de infraestrutura alheia.
+          #
+          # Mas o `install` não pode ser tolerante: sem o ImageMagick, os cinco
+          # testes do wrapper do requisito E se PULAM, e o requisito deixa de
+          # ser verificado com o CI passando verde. Falhar alto aqui é o
+          # comportamento certo.
+          for tentativa in 1 2 3; do
+            sudo apt-get update -qq && break
+            echo "::warning::apt-get update falhou (tentativa $tentativa/3); o espelho do Ubuntu pode estar sincronizando"
+            sleep 15
+          done
           sudo apt-get install -y -qq imagemagick
           convert -version | head -1
 
