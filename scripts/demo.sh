@@ -56,8 +56,10 @@ if quer_cena 1; then
   rodar_cliente trabalhadores
 
   narrar "O serviço de nomes também guarda quem é o coordenador LÍDER"
+  # `python3` do sistema, e não `$RAIZ/.venv/bin/python`: na EC2 não há venv,
+  # e a versão anterior falhava justamente onde a demonstração acontece.
   curl -s "localhost:8500/v1/health/service/coordenador?passing" \
-    | "$RAIZ/.venv/bin/python" "$RAIZ/scripts/lib/mostrar_coordenadores.py" \
+    | python3 "$RAIZ/scripts/lib/mostrar_coordenadores.py" \
     || echo "  (nenhum coordenador registrado ainda)"
 fi
 
@@ -93,64 +95,124 @@ if quer_cena 3; then
     --afinidade arm64 --entrada '{"amostras": 500000, "semente": 7}' | tr -d '\r'
 
   narrar "Tarefa na MÁQUINA VIRTUAL DE PROCESSO (JVM), fora de contêiner"
-  echo "  Inicie o worker com:  ./scripts/iniciar-worker-jvm.sh"
-  echo "  O sistema funciona ANTES dele existir — e o absorve quando aparece."
+  rodar_cliente submeter /tarefas/MonteCarloPi.jar --runtime jvm || \
+    aviso "gere o jar antes: ./scripts/gerar-tarefa-jvm.sh"
+  echo
+  echo "  A tarefa está ACEITA e ESPERANDO na fila. Confira:"
+  curl -s -u minigrid:minigrid \
+    'localhost:15672/api/queues/%2F/minigrid.tarefas.jvm.qualquer' \
+    | python3 -c 'import sys,json;print("    mensagens na fila jvm:",json.load(sys.stdin).get("messages",0))' 2>/dev/null || true
+  echo
+  echo "  O worker JVM roda na OUTRA instância (a Graviton), fora do compose —"
+  echo "  é a exigência do requisito G. Ligue-o lá, por SSM:"
+  echo "    sudo systemctl start minigrid-worker-jvm"
+  echo "  e a tarefa é absorvida sozinha, sem ninguém reconfigurar nada."
 fi
 
 # ---------------------------------------------------------------------------
 if quer_cena 4; then
   secao "CENA 4 — migração de tarefa em andamento"
-  narrar "Submete uma tarefa LONGA para dar tempo de interrompê-la"
+
+  # 600 MILHÕES de amostras, e o número é cicatriz: com 8 milhões a tarefa
+  # TERMINOU em 25 segundos nestas instâncias, antes de dar tempo de matar o
+  # trabalhador — a cena não acontecia. Medido na AWS: ~1,6 milhão de
+  # amostras por segundo, então 600 milhões dão uns 6 minutos de folga.
+  narrar "Submete uma tarefa LONGA (600M amostras, ~6 min) para dar tempo"
   ID="$(rodar_cliente submeter /tarefas/monte_carlo_pi.py \
-        --entrada '{"amostras": 20000000, "semente": 7}' | tr -d '\r')"
+        --entrada '{"amostras": 600000000, "semente": 7}' | tr -d '\r')"
   ok "id_tarefa = $ID"
 
-  narrar "Esperando o progresso passar de zero (checkpoint gravado)"
-  for _ in $(seq 1 40); do
+  narrar "Esperando o primeiro checkpoint"
+  for _ in $(seq 1 60); do
     P="$(curl -s "localhost:8500/v1/kv/minigrid/checkpoints/$ID?raw=true" \
          | python3 -c 'import sys,json;print(json.load(sys.stdin).get("progresso","0.00"))' 2>/dev/null || echo "0.00")"
     [ "$P" != "0.00" ] && break
-    sleep 1
+    sleep 2
   done
   ok "checkpoint em $P"
 
-  narrar "DESLIGANDO o trabalhador que está executando — docker stop"
-  docker stop minigrid-trabalhador >/dev/null
-  ok "trabalhador parado. A tarefa foi devolvida à fila COM o checkpoint."
+  narrar "O CHECKPOINT — repare: só inteiros, e progresso como STRING"
+  curl -s "localhost:8500/v1/kv/minigrid/checkpoints/$ID?raw=true" \
+    | python3 -m json.tool 2>/dev/null | head -12
 
-  narrar "Religando: outro trabalhador retoma de $P, NÃO do zero"
-  docker start minigrid-trabalhador >/dev/null
-  rodar_cliente acompanhar "$ID" | tail -8
+  # Descobre QUEM está executando, em vez de supor. Na AWS a tarefa pode cair
+  # no nó x86 ou no ARM, e matar o contêiner errado não demonstra nada.
+  ARQ="$(curl -s "localhost:8500/v1/kv/minigrid/tarefas/$ID/estado?raw=true" \
+         | python3 -c 'import sys,json;print(json.load(sys.stdin).get("arquitetura",""))' 2>/dev/null)"
+  ok "executando em: $ARQ"
+
+  if [ "$ARQ" = "$(uname -m)" ]; then
+    ALVO="minigrid-trabalhador"
+    narrar "DESLIGANDO o trabalhador local ($ARQ) — docker stop"
+    docker stop "$ALVO" >/dev/null
+    ok "parado. A tarefa voltou à fila COM o checkpoint."
+  else
+    aviso "a tarefa caiu no nó $ARQ, que roda na OUTRA instância."
+    echo "  Rode lá, por SSM, e volte para acompanhar aqui:"
+    echo "    docker stop minigrid-trabalhador-arm64"
+    narrar "Pare o contêiner na outra instância e pressione enter"
+  fi
+
+  narrar "Quem retomou, e de que progresso?"
+  for _ in $(seq 1 30); do
+    E="$(curl -s "localhost:8500/v1/kv/minigrid/tarefas/$ID/estado?raw=true")"
+    NOVA_ARQ="$(printf '%s' "$E" | python3 -c 'import sys,json;print(json.load(sys.stdin).get("arquitetura",""))' 2>/dev/null)"
+    PROG="$(printf '%s' "$E" | python3 -c 'import sys,json;print(json.load(sys.stdin).get("progresso",0))' 2>/dev/null)"
+    [ -n "$NOVA_ARQ" ] && [ "$NOVA_ARQ" != "$ARQ" ] && break
+    sleep 2
+  done
   echo
-  echo "  Observe: o progresso retoma de ~$P. O id da tarefa não mudou."
+  ok "retomou em $NOVA_ARQ, no progresso $PROG"
+  if [ "$NOVA_ARQ" != "$ARQ" ]; then
+    ok "CRUZOU DE ARQUITETURA: $ARQ -> $NOVA_ARQ, do checkpoint $P"
+    echo "  É a afirmação mais forte do projeto: o estado foi escrito numa"
+    echo "  arquitetura e lido em outra, e o progresso NÃO voltou a zero."
+  fi
+
+  narrar "Religando o trabalhador parado"
+  docker start minigrid-trabalhador >/dev/null 2>&1 || true
 fi
 
-# ---------------------------------------------------------------------------
 if quer_cena 5; then
   secao "CENA 5 — eleição de novo coordenador"
+
+  ler_lider() {
+    curl -s localhost:8500/v1/kv/minigrid/lider/endereco?raw=true \
+      | python3 -c 'import sys,json;print(json.load(sys.stdin)["endereco"])' 2>/dev/null
+  }
+
   narrar "Quem é o líder agora?"
-  LIDER="$(curl -s localhost:8500/v1/kv/minigrid/lider/endereco?raw=true \
-           | python3 -c 'import sys,json;print(json.load(sys.stdin)["endereco"])' 2>/dev/null)"
+  LIDER="$(ler_lider)"
   ok "líder = $LIDER"
 
-  narrar "MATANDO a réplica principal — docker stop coordenador-1"
-  docker stop minigrid-coordenador-1 >/dev/null
-
-  narrar "O standby assume sozinho. Medido: ~25s (TTL 10s + margem do Consul)"
+  # Mata o líder REAL, não o `coordenador-1` por suposição. As duas réplicas
+  # sobem iguais e qualquer uma pode vencer a disputa — a versão anterior
+  # parava a `coordenador-1` sempre, e metade das vezes derrubava o standby,
+  # o que não demonstra eleição nenhuma.
+  ALVO="minigrid-${LIDER%%:*}"
+  narrar "MATANDO o líder de verdade: $ALVO (SIGKILL — morte abrupta)"
   INICIO=$(date +%s)
-  for _ in $(seq 1 60); do
-    NOVO="$(curl -s localhost:8500/v1/kv/minigrid/lider/endereco?raw=true \
-            | python3 -c 'import sys,json;print(json.load(sys.stdin)["endereco"])' 2>/dev/null || echo "")"
+  docker kill "$ALVO" >/dev/null 2>&1
+
+  narrar "O standby assume sozinho. Ninguém avisou nada: o lock não foi liberado."
+  for _ in $(seq 1 90); do
+    NOVO="$(ler_lider)"
     [ -n "$NOVO" ] && [ "$NOVO" != "$LIDER" ] && break
-    sleep 1
+    sleep 2
   done
   ok "novo líder = $NOVO  (em $(( $(date +%s) - INICIO ))s)"
+  echo
+  echo "  Medido na AWS, e vale explicar a diferença:"
+  echo "    docker kill (SIGKILL, abrupto)  ~20s  — espera o TTL da sessão expirar"
+  echo "    docker stop (SIGTERM, ordenado)  ~2s  — o coordenador LIBERA o lock"
+  echo "  O sistema não distingue processo morto de processo lento. O TTL é"
+  echo "  exatamente essa aposta."
 
   narrar "E o cliente continua submetendo, SEM reconfigurar nada"
   rodar_cliente submeter /tarefas/contar_primos.py --entrada '{"inicio": 2, "fim": 50000}'
 
-  narrar "Restaurando a réplica"
-  docker start minigrid-coordenador-1 >/dev/null
+  narrar "Restaurando a réplica derrubada"
+  docker start "$ALVO" >/dev/null 2>&1 || true
 fi
 
 secao "Fim"

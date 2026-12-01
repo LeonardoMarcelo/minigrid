@@ -278,7 +278,7 @@ nesta infraestrutura:
 
 ```bash
 ID=$(docker compose run --rm -T cliente submeter /tarefas/monte_carlo_pi.py \
-     --entrada '{"amostras": 40000000, "semente": 7}')
+     --entrada '{"amostras": 600000000, "semente": 7}')
 docker compose run --rm cliente acompanhar $ID &
 ```
 
@@ -350,7 +350,7 @@ duas arquiteturas, senão a tarefa nunca poderia cruzar:
 
 ```bash
 ID=$(docker compose run --rm -T cliente submeter /tarefas/monte_carlo_pi.py \
-     --entrada '{"amostras": 40000000, "semente": 7}')
+     --entrada '{"amostras": 600000000, "semente": 7}')
 docker compose run --rm cliente acompanhar $ID &
 ```
 
@@ -388,8 +388,12 @@ docker compose run --rm cliente resultado $ID
 > *"Por último, o requisito F. Vou matar a réplica principal do coordenador."*
 
 ```bash
+# Descobrir quem É o líder — as duas réplicas sobem iguais e qualquer uma
+# pode ter vencido a disputa. Parar a outra não demonstra eleição nenhuma.
 curl -s http://localhost:8500/v1/kv/minigrid/lider/endereco?raw=true
-docker stop minigrid-coordenador-1
+
+# `kill`, não `stop`: SIGKILL é a morte abrupta que o enunciado pede.
+docker kill minigrid-coordenador-2      # troque pelo líder que apareceu acima
 ```
 
 **Mostrar:** o painel, seção "Réplicas do coordenador" — a que era líder
@@ -405,13 +409,26 @@ desaparece.
 watch -n1 'curl -s http://localhost:8500/v1/kv/minigrid/lider/endereco?raw=true'
 ```
 
-> *"Medimos esse prazo: 25,5 segundos, decompostos em 20,1 até o lock ser
-> liberado e 2,2 até o standby adquiri-lo. E o número tem história — o documento
-> de design prometia 20, até descobrirmos que o Consul aplica até o DOBRO do TTL
-> como margem antes de invalidar a sessão. A primeira versão do laço levava 33
-> segundos porque desperdiçava uma janela inteira de consulta bloqueante."*
+> *"Medido nestas instâncias: vinte segundos para a morte abrupta. E o número
+> tem história — o documento de design prometia dez, o TTL da sessão, até
+> descobrirmos que o Consul aplica até o DOBRO do TTL como margem antes de
+> invalidar a sessão."*
 
-**Mostrar:** painel, `coordenador-2` agora marcado **LÍDER**.
+**Vale contrastar os dois modos de falha** — é a diferença entre o sistema ser
+avisado e ter de adivinhar:
+
+| Como o líder morre | Comando | Medido | Por quê |
+|---|---|---|---|
+| Ordenada | `docker stop` (SIGTERM) | **~2 s** | o coordenador LIBERA o lock antes de sair |
+| Abrupta | `docker kill` (SIGKILL) | **~20 s** | ninguém libera nada; espera o TTL expirar |
+
+> *"O sistema não tem como distinguir um processo morto de um processo lento.
+> O TTL é exatamente essa aposta: vinte segundos de indisponibilidade da
+> submissão em troca de nunca ter dois líderes ao mesmo tempo. Se eu encurtar
+> o TTL, um coordenador só com uma pausa longa de GC perderia a liderança sem
+> ter falhado."*
+
+**Mostrar:** painel, a OUTRA réplica agora marcada **LÍDER**.
 
 > *"E o cliente continua submetendo, sem reconfigurar nada. Ele resolve o líder
 > pelo serviço de nomes a cada chamada."*

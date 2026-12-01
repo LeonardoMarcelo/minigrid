@@ -398,99 +398,105 @@ O standby, que estava parado numa consulta
 bloqueante, acorda e assume.
 
 87
-00:07:10,921 --> 00:07:13,350
-Medimos esse prazo: 25,5 segundos.
+00:07:10,921 --> 00:07:15,350
+Medido nestas instâncias: vinte segundos
+para a morte abrupta.
 
 88
-00:07:13,700 --> 00:07:19,700
-Vinte vírgula um até o lock ser liberado,
-e dois vírgula dois até o standby adquiri-
+00:07:15,700 --> 00:07:21,200
+E o número tem história: o documento de
+design prometia dez, o TTL da sessão,
 
 89
-00:07:20,050 --> 00:07:21,650
-lo.
-
-90
-00:07:22,000 --> 00:07:26,429
-E o número tem história: o documento de
-design prometia vinte,
-
-91
-00:07:26,779 --> 00:07:32,207
+00:07:21,550 --> 00:07:26,979
 até descobrirmos que o Consul aplica até o
 dobro do TTL como margem antes de
 
-92
-00:07:32,557 --> 00:07:34,157
+90
+00:07:27,329 --> 00:07:28,929
 invalidar a sessão.
 
+91
+00:07:29,279 --> 00:07:35,136
+Se a réplica sai de forma ordenada, ela
+própria libera o lock, e a troca leva dois
+
+92
+00:07:35,486 --> 00:07:37,086
+segundos.
+
 93
-00:07:34,507 --> 00:07:40,221
-A primeira versão do laço levava trinta e
-três segundos, porque desperdiçava uma
+00:07:37,436 --> 00:07:42,650
+O sistema não tem como distinguir um
+processo morto de um processo lento.
 
 94
-00:07:40,571 --> 00:07:43,286
-janela inteira de consulta bloqueante.
+00:07:43,000 --> 00:07:48,643
+O TTL é exatamente essa aposta: vinte
+segundos sem aceitar submissões, em troca
 
 95
-00:07:43,636 --> 00:07:48,993
+00:07:48,993 --> 00:07:50,850
+de nunca ter dois líderes.
+
+96
+00:07:51,200 --> 00:07:56,557
 E o cliente continua submetendo, sem
 reconfigurar nada. Ele resolve o líder
 
-96
-00:07:49,343 --> 00:07:51,986
+97
+00:07:56,907 --> 00:07:59,550
 pelo serviço de nomes a cada chamada.
 
-97
-00:07:54,336 --> 00:07:59,479
+98
+00:08:01,900 --> 00:08:07,043
 Resumindo: o cliente submeteu tarefas sem
 nunca saber onde elas rodavam.
 
-98
-00:07:59,829 --> 00:08:05,329
+99
+00:08:07,393 --> 00:08:12,893
 Elas executaram em contêineres de duas
 arquiteturas diferentes e numa máquina
 
-99
-00:08:05,679 --> 00:08:07,279
+100
+00:08:13,243 --> 00:08:14,843
 virtual de processo.
 
-100
-00:08:07,629 --> 00:08:12,057
+101
+00:08:15,193 --> 00:08:19,621
 Uma delas trocou de nó no meio da execução
 e terminou correta.
 
-101
-00:08:12,407 --> 00:08:16,479
+102
+00:08:19,971 --> 00:08:24,043
 E o coordenador foi substituído sem a
 aplicação perceber.
 
-102
-00:08:16,829 --> 00:08:22,686
+103
+00:08:24,393 --> 00:08:30,250
 E tudo isso foi medido pelo interceptador
 do middleware: método, origem e tempo de
 
-103
-00:08:23,036 --> 00:08:24,821
+104
+00:08:30,600 --> 00:08:32,386
 resposta de cada chamada.
 
-104
-00:08:25,171 --> 00:08:30,600
+105
+00:08:32,736 --> 00:08:38,164
 O painel é outro processo e não enxerga a
 memória do coordenador, então cada
 
-105
-00:08:30,950 --> 00:08:34,450
+106
+00:08:38,514 --> 00:08:42,014
 registro viaja até aqui pela exchange de
 eventos.
 
-106
-00:08:34,800 --> 00:08:40,371
+107
+00:08:42,364 --> 00:08:47,936
 O requisito do interceptador servindo ao
 requisito da publicação e assinatura.
 
-107
-00:08:40,721 --> 00:08:45,007
+108
+00:08:48,286 --> 00:08:52,571
 E desligo as instâncias, porque crédito de
 nuvem não espera.
