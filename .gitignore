@@ -69,3 +69,6 @@ credentials
 minigrid-entrega.zip
 RELATORIO.pdf
 .DS_Store
+
+# gerado pelo maven-shade-plugin durante o package
+worker-jvm/dependency-reduced-pom.xml
