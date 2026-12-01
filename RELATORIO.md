@@ -816,7 +816,124 @@ pode perder isso. Agora há uma porteira (`conta-configurada.yml`) que pula os
 jobs com um aviso explicando o que fazer, e eles voltam a rodar sozinhos quando
 o segredo existir.
 
-Dos dezoito, os treze primeiros e o 14 têm teste nomeado para a regressão não
-voltar. Os quatro últimos são de configuração e documentação, onde o que
-substitui o teste é a própria execução do pipeline: 15 e 16 são verificados por
-varredura do conteúdo versionado, e 17 e 18 pelo resultado dos workflows.
+### Lacunas encontradas na auditoria por agentes
+
+Seis auditorias independentes correram o sistema em paralelo, cada uma com uma
+lente: requisitos A–G, mensageria e concorrência, coordenação no Consul,
+checkpoint e migração, infraestrutura e entrega, e honestidade da suíte de
+testes. O que elas acharam mudou a avaliação do projeto num ponto central: **o
+sistema não subia corretamente na AWS**. Os seis elos:
+
+**19. `CONSUL` era literal no `docker-compose.yml`.** Todos os vizinhos no mesmo
+bloco liam do ambiente; só ele não. A linha `CONSUL=<ip-do-núcleo>:8500` que o
+`user-data` da EC2-B escreve era código morto, e o trabalhador ARM registrava
+no Consul **errado**. Como checkpoint vive no KV do Consul, uma tarefa migrada
+entre os dois hosts **retomava do zero** — a demonstração mais forte do projeto
+quebrada, sem nada no log.
+
+**20. O trabalhador ARM arrastava a infraestrutura inteira.** Ele herdava o
+`depends_on` da âncora do Compose, então a EC2-B subia Consul, RabbitMQ e
+armazém locais. É isso que fazia o defeito 19 ser silencioso: o nome `consul`
+resolvia para o vizinho errado em vez de dar erro de conexão.
+
+**21. A unit do systemd do worker JVM era escrita depois do build do
+contêiner.** O build falha naquela instância (a imagem base não existe ali), o
+`set -e` mata o script, e a unit nunca era criada: o `systemctl start
+minigrid-worker-jvm` do roteiro responderia *Unit not found*. Um requisito
+inteiro indisponível por causa do build de outro serviço.
+
+**22. O ECR nunca era usado.** `IMAGEM_BASE` tinha uma única ocorrência em todo
+o repositório — no próprio Compose. As tags eram `:local`, que não existem no
+registro: o `pull` falhava sempre (mascarado por `|| true`) e as instâncias
+recompilavam `grpcio` a cada boot, que é exatamente o que o módulo do ECR
+existe para evitar.
+
+**23. O freio de emergência falhava.** `destruir.yml` não passava
+`email_alerta` nem `ips_permitidos`, e `terraform destroy` **avalia** variáveis
+antes de apagar qualquer coisa: a única ação que zera o custo de disco parava
+com erro de variável, na hora exata em que alguém quer parar de gastar.
+
+**24. O `list()` sobreviveu no interceptador de CLIENTE.** O defeito 5 foi
+corrigido no interceptador de servidor e deixado intacto sessenta linhas abaixo,
+no de cliente — que é justamente o que a fachada instala. `acompanhar` não
+entregava evento nenhum até a tarefa **terminar**, anulando as cenas de
+progresso ao vivo e de migração.
+
+**25. O resultado de toda tarefa JVM era inalcançável.** O trabalhador Python
+grava no armazém S3 e publica uma URI `s3://`; o trabalhador JVM gravava no KV
+e publicava o **JSON inteiro** no mesmo campo. O materializador o guardava como
+`uri_resultado`, e `ObterResultado` o passava ao cliente S3, que levantava
+`UriInvalida` — exceção fora do `except` do servicer. Buscar o resultado de uma
+tarefa JVM morria com `UNKNOWN`, e a chave onde o resultado realmente estava
+não era lida por ninguém. O worker passou a publicar uma URI `consul://`, e o
+coordenador a resolver os dois esquemas.
+
+**26. `ObterResultado` devolvia sucesso vazio para tarefa em andamento**, o que
+é indistinguível de "o resultado é vazio": o cliente gravava um arquivo de zero
+byte e anunciava "0 bytes gravados". O teste que deveria cobrir isso tinha
+`not_found` no nome e assertava o **oposto** na asserção.
+
+**27. `Acompanhar` pendurava para sempre num identificador inexistente.** Um
+dígito errado e o comando ficava parado, sem saída e sem erro, até `Ctrl-C` —
+enquanto `ConsultarEstado` abortava `NOT_FOUND` no mesmo caso.
+
+**28. O painel balanceava eventos entre as abas em vez de difundi-los.** Havia
+uma `asyncio.Queue` única para todos os assinantes SSE, e `get()` entrega cada
+item a **um** consumidor. Com duas abas abertas, cada uma via metade da
+sequência — no módulo cuja tese declarada é ser a prova de que
+publicação/assinatura serve a mais de um assinante.
+
+**29. `pika>=1.3`, mas o adaptador `pika.Connection` só existe na 1.5.**
+Instalação limpa que resolvesse a versão antiga morreria na subida. Mesma
+classe do defeito 14.
+
+**30. O healthcheck do armazém passava com a porta fechada.** O `wget` escrevia
+"connection refused" no *stderr*, o `2>&1` capturava, e `grep -q .` achava
+conteúdo: o healthcheck dizia "saudável" justamente no caso que existe para
+detectar, e os `depends_on: service_healthy` não garantiam nada. O primeiro
+conserto também não servia — medido dentro da imagem, o BusyBox `wget` devolve
+1 tanto para 401 quanto para conexão recusada, sem corpo em nenhum dos dois. Só
+`nc -z` distingue.
+
+**31. A neutralidade de inteiros não era simétrica.** `validar_neutro` aceitava
+qualquer `int`, porque em Python qualquer `int` é representável; o lado Java
+aceita até `long`. Um valor acima de 2⁶³ gravava checkpoint "neutro" com
+sucesso e **matava a tarefa** ao ser retomada num nó JVM, com a mensagem
+culpando o checkpoint em vez de quem o escreveu.
+
+**32. Dois defeitos introduzidos pelas próprias correções anteriores.** A
+guarda de CI criada para impedir pulos silenciosos procurava o **nome** do
+teste, e `-rs` imprime `arquivo:linha: motivo` — ela não podia disparar em
+nenhuma circunstância. E a correção do defeito 4 passou a gravar `recebida`
+**depois** de publicar, abrindo uma janela em que um trabalhador rápido conclui,
+o materializador grava `concluida`, e a escrita atrasada põe `recebida` por
+cima — para sempre, porque nenhum evento vem depois.
+
+Dos trinta e dois, vinte e cinco têm teste nomeado para a regressão não voltar.
+Os de configuração e documentação são verificados pela execução do pipeline e,
+no caso da cadeia de implantação, pelo **script renderizado** pelo Terraform —
+não pelo template, que é onde o erro se esconde.
+
+### O que a auditoria mostrou e não foi corrigido
+
+Honestidade sobre o limite desta rodada. Três pontos em que a suíte **compra
+mais confiança do que entrega**, todos identificados e nenhum resolvido:
+
+- Os dois testes de arquitetura cruzada não executam uma linha do MiniGrid:
+  eles rodam programas Python escritos dentro do próprio teste, em dois
+  contêineres. Provam que JSON é JSON em duas arquiteturas, não que
+  `RepositorioCheckpoints` atravessa.
+- O teste de simetria Python↔Java é um `grep` no fonte Java. Ele passaria com o
+  corpo de `validarNeutro` esvaziado, desde que os literais ficassem no
+  arquivo — e foi por isso que o defeito 31 conviveu com a suíte verde.
+- O conserto do defeito 1 (`PedidoDeMigracao`) não é protegido: os testes de
+  integração injetam um dublê que **reimplementa** a linha consertada, então o
+  caminho real nunca é exercitado.
+
+Também ficaram sem correção, com o risco declarado: a ausência de
+`check-and-set` nas escritas do KV (duas réplicas materializam, e a última a
+escrever vence, podendo regredir o estado exibido); o campo `tentativas`, que a
+documentação diz crescer a cada reentrega e que nada incrementa, deixando uma
+tarefa com entrada inválida em laço de reentrega; e o estouro de tempo, que
+marca `falhou` **e apaga o checkpoint**, de modo que nenhuma tarefa mais longa
+que o limite por entrega pode concluir.

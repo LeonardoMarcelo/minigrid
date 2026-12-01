@@ -29,7 +29,7 @@ import grpc
 from minigrid.api_gerada import minigrid_pb2, minigrid_pb2_grpc
 from minigrid.coordenador.eleicao import Eleicao
 from minigrid.middleware import mensageria
-from minigrid.middleware.blobs import ArmazemBlobs, BlobNaoEncontrado
+from minigrid.middleware.blobs import ArmazemBlobs, BlobNaoEncontrado, UriInvalida
 from minigrid.middleware.consul import ClienteConsul
 from minigrid.middleware.descoberta import NOME_SERVICO_TRABALHADOR
 from minigrid.middleware.interceptadores import RegistroChamadas
@@ -185,6 +185,26 @@ class ServicoMiniGrid(minigrid_pb2_grpc.MiniGridServicer):
             detalhe=registro.get("detalhe", ""),
         )
 
+    def _ler_resultado(self, uri: str) -> bytes:
+        """Resolve a URI do resultado, qualquer que seja o runtime que a gravou.
+
+        Dois esquemas, por um motivo concreto: o trabalhador Python tem cliente
+        S3 e grava no armazém de blobs; o trabalhador JVM fala só HTTP com o
+        Consul e grava no KV. Fazer o worker JVM carregar um SDK de S3 para
+        gravar um JSON de 200 bytes seria caro e desnecessário — resolver os
+        dois aqui é mais honesto, e deixa `ObterResultado` sem precisar saber
+        quem executou, que era a promessa original.
+
+        `consul://` carrega o caminho da chave: `consul://minigrid/tarefas/X/...`
+        """
+        if uri.startswith("consul://"):
+            chave = uri[len("consul://") :]
+            valor = self._consul.kv_ler(chave)
+            if valor is None:
+                raise BlobNaoEncontrado(f"chave {chave!r} não existe no KV")
+            return json.dumps(valor, ensure_ascii=False).encode()
+        return self._armazem.ler(uri)
+
     def ObterResultado(self, pedido, contexto):
         self._exigir_lideranca(contexto)
         metadados = self._consul.kv_ler(chave_metadados(pedido.id_tarefa))
@@ -192,15 +212,32 @@ class ServicoMiniGrid(minigrid_pb2_grpc.MiniGridServicer):
             contexto.abort(grpc.StatusCode.NOT_FOUND, f"tarefa {pedido.id_tarefa} não existe")
 
         uri = metadados.get("uri_resultado")
-        conteudo = b""
-        if uri:
-            try:
-                conteudo = self._armazem.ler(uri)
-            except BlobNaoEncontrado:
-                contexto.abort(
-                    grpc.StatusCode.NOT_FOUND,
-                    f"tarefa {pedido.id_tarefa} não tem resultado gravado ainda",
-                )
+        if not uri:
+            # Antes isto devolvia sucesso com conteúdo vazio, o que é
+            # indistinguível de "o resultado É vazio": o cliente gravava um
+            # arquivo de zero byte e anunciava "0 bytes gravados" para uma
+            # tarefa que estava só no meio da execução.
+            estado = (self._consul.kv_ler(chave_estado(pedido.id_tarefa)) or {}).get("estado", "?")
+            contexto.abort(
+                grpc.StatusCode.NOT_FOUND,
+                f"tarefa {pedido.id_tarefa} ainda não tem resultado (estado: {estado})",
+            )
+
+        try:
+            conteudo = self._ler_resultado(uri)
+        except BlobNaoEncontrado:
+            contexto.abort(
+                grpc.StatusCode.NOT_FOUND,
+                f"tarefa {pedido.id_tarefa} não tem resultado gravado ainda",
+            )
+        except UriInvalida as erro:
+            # Vazava como UNKNOWN e derrubava a chamada: era assim que o
+            # resultado de toda tarefa JVM morria, porque o worker JVM
+            # publicava JSON cru onde se esperava uma URI.
+            contexto.abort(
+                grpc.StatusCode.INTERNAL,
+                f"tarefa {pedido.id_tarefa} tem URI de resultado inválida: {erro}",
+            )
         return minigrid_pb2.ResultadoTarefa(
             id_tarefa=pedido.id_tarefa,
             conteudo=conteudo,
@@ -227,9 +264,24 @@ class ServicoMiniGrid(minigrid_pb2_grpc.MiniGridServicer):
             # Estado já materializado, para quem chega depois do começo não
             # ficar esperando um evento que já passou.
             atual = self._consul.kv_ler(chave_estado(id_tarefa))
-            if isinstance(atual, dict) and Estado(atual["estado"]) in ESTADOS_TERMINAIS:
+
+            if not isinstance(atual, dict):
+                # Tarefa que não existe: antes caía no laço abaixo e o fluxo
+                # pendurava PARA SEMPRE. Um dígito errado no identificador
+                # deixava o comando parado, sem saída e sem erro, até Ctrl-C.
+                # `ConsultarEstado` já abortava NOT_FOUND no mesmo caso; aqui a
+                # incoerência custava o travamento.
+                contexto.abort(grpc.StatusCode.NOT_FOUND, f"tarefa {id_tarefa} não existe")
+
+            if Estado(atual["estado"]) in ESTADOS_TERMINAIS:
                 yield self._evento_proto(id_tarefa, atual)
                 return
+
+            # Estado NÃO terminal também é emitido de imediato, e isto não é
+            # luxo: com checkpoints espaçados, quem abre o acompanhamento no
+            # meio ficava olhando tela vazia por minutos, sem saber se a tarefa
+            # existia, se havia parado, ou se o comando tinha falhado.
+            yield self._evento_proto(id_tarefa, atual)
 
             while contexto.is_active():
                 try:
