@@ -16,6 +16,7 @@ tudo o mais, e um `float` que escape aqui passaria em todos os outros testes.
 
 import json
 import os
+import pathlib
 import shutil
 import subprocess
 
@@ -27,23 +28,75 @@ from minigrid.tipos import CheckpointNaoNeutro, validar_neutro
 
 OUTRA_PLATAFORMA = {"linux/amd64": "linux/arm64", "linux/arm64": "linux/amd64"}
 
-# Código mínimo que escreve e lê um checkpoint, para rodar dentro do contêiner.
+# Programas que rodam DENTRO dos contêineres, executando código real do
+# MiniGrid — o repositório é montado em /app e entra no PYTHONPATH.
+#
+# A versão anterior destes programas serializava um dicionário escrito à mão e
+# incrementava um campo. Eles não importavam `minigrid`, então provavam que
+# `json.dumps` do CPython preserva tipos entre duas arquiteturas: verdadeiro,
+# e nada a ver com o requisito. Apagar `minigrid/middleware/checkpoints.py`
+# inteiro os deixava verdes.
+#
+# Agora usam `monte_carlo_pi.executar`, `validar_neutro` e `Checkpoint` de
+# verdade. `tipos.py` e as tarefas de exemplo são stdlib puro, então importam
+# num `python:3.12-slim` sem instalar dependência nenhuma.
+
 PROGRAMA_ESCREVER = """
-import json, platform
-estado = {"bloco": 3, "acertos": 4242, "pi": "3.141593", "feitos": ["a", "b"], "ok": True}
-print(json.dumps({"arquitetura": platform.machine(), "estado": estado}))
+import json, platform, sys
+sys.path.insert(0, "/app")
+from minigrid.tarefas_exemplo import monte_carlo_pi
+from minigrid.tipos import Checkpoint, validar_neutro
+
+# Executa a tarefa REAL e para no primeiro checkpoint, como o trabalhador faz.
+class Parou(Exception):
+    pass
+
+capturado = {}
+
+def salvar(estado, progresso):
+    # A validação REAL, na gravação — é o ponto do requisito.
+    validar_neutro(estado)
+    capturado["estado"] = estado
+    capturado["progresso"] = progresso
+    raise Parou()
+
+try:
+    monte_carlo_pi.executar({"amostras": 40000, "semente": 7}, {}, salvar)
+except Parou:
+    pass
+
+# E a serialização REAL do Checkpoint, não um json.dumps avulso.
+ponto = Checkpoint(
+    estado=capturado["estado"],
+    progresso=capturado["progresso"],
+    instante="2026-12-01T00:00:00+00:00",
+    trabalhador="escritor",
+    arquitetura=platform.machine(),
+)
+print(json.dumps({"arquitetura": platform.machine(), "checkpoint": ponto.para_json()}))
 """
 
 PROGRAMA_RETOMAR = """
 import json, platform, sys
+sys.path.insert(0, "/app")
+from minigrid.tarefas_exemplo import monte_carlo_pi
+from minigrid.tipos import Checkpoint, validar_neutro
+
 recebido = json.loads(sys.argv[1])
-estado = recebido["estado"]
-# Retoma: continua de onde parou, sem conversão nenhuma no caminho.
-estado["bloco"] += 1
+ponto = Checkpoint.de_json(recebido["checkpoint"])
+
+# O estado que veio da outra arquitetura ainda é neutro depois da viagem?
+validar_neutro(ponto.estado)
+
+# Retoma a tarefa REAL do estado recebido e a leva até o fim.
+resultado = monte_carlo_pi.executar(
+    {"amostras": 40000, "semente": 7}, ponto.estado, lambda e, p: validar_neutro(e)
+)
 print(json.dumps({
     "arquitetura_leitora": platform.machine(),
     "arquitetura_escritora": recebido["arquitetura"],
-    "estado": estado,
+    "estado_recebido": ponto.estado,
+    "resultado": resultado,
 }))
 """
 
@@ -57,8 +110,16 @@ def _docker_disponivel() -> bool:
     )
 
 
+def _raiz_do_repositorio() -> pathlib.Path:
+    return pathlib.Path(__file__).resolve().parent.parent
+
+
 def _rodar_em(plataforma: str, programa: str, *argumentos: str) -> dict:
-    """Roda um programa Python dentro de um contêiner da plataforma dada."""
+    """Roda um programa Python dentro de um contêiner da plataforma dada.
+
+    O repositório entra montado em `/app`, somente leitura, para o programa
+    importar o `minigrid` de verdade.
+    """
     resultado = subprocess.run(
         [
             "docker",
@@ -66,6 +127,8 @@ def _rodar_em(plataforma: str, programa: str, *argumentos: str) -> dict:
             "--rm",
             "--platform",
             plataforma,
+            "-v",
+            f"{_raiz_do_repositorio()}:/app:ro",
             "python:3.12-slim",
             "python",
             "-c",
@@ -77,9 +140,22 @@ def _rodar_em(plataforma: str, programa: str, *argumentos: str) -> dict:
         check=False,
     )
     if resultado.returncode != 0:
-        pytest.skip(
-            f"não foi possível rodar em {plataforma}: "
-            f"{resultado.stderr.decode(errors='replace')[:200]}"
+        erro = resultado.stderr.decode(errors="replace")
+        # Distinguir "esta máquina não roda a outra arquitetura" de "o código
+        # do MiniGrid quebrou lá dentro". Antes, QUALQUER falha virava `skip`:
+        # o teste central do requisito E podia desaparecer em silêncio, e era o
+        # único pulo do projeto sem guarda no CI.
+        indisponivel = (
+            "exec format error" in erro
+            or "no matching manifest" in erro
+            or "cannot be used on this" in erro
+            or "Unable to find image" in erro
+        )
+        if indisponivel:
+            pytest.skip(f"a plataforma {plataforma} não roda nesta máquina: {erro[:160]}")
+        raise AssertionError(
+            f"o programa falhou DENTRO do contêiner {plataforma} — isto é defeito do "
+            f"MiniGrid, não indisponibilidade de plataforma:\n{erro[-1500:]}"
         )
     return json.loads(resultado.stdout.decode())
 
@@ -102,11 +178,23 @@ def test_checkpoint_escrito_em_uma_arquitetura_retoma_na_outra(plataforma):
     assert retomado["arquitetura_escritora"] != retomado["arquitetura_leitora"], (
         "as duas execuções caíram na mesma arquitetura; o teste não provou nada"
     )
-    # O estado atravessou intacto, e a retomada continuou de onde parou.
-    assert retomado["estado"]["bloco"] == 4
-    assert retomado["estado"]["acertos"] == 4242
-    assert retomado["estado"]["pi"] == "3.141593"
-    assert retomado["estado"]["feitos"] == ["a", "b"]
+
+    # O checkpoint foi produzido pela tarefa de verdade, validado pela
+    # `validar_neutro` de verdade, e serializado pelo `Checkpoint` de verdade.
+    estado = retomado["estado_recebido"]
+    assert estado["bloco"] > 0, "a tarefa real não produziu progresso antes do checkpoint"
+    assert isinstance(estado["acertos"], int)
+    assert isinstance(estado["feitas"], int)
+
+    # E o resultado da retomada na OUTRA arquitetura é idêntico ao de uma
+    # execução contínua nesta máquina. É a afirmação que importa: migrar entre
+    # arquiteturas não muda o resultado.
+    continuo = monte_carlo_pi.executar({"amostras": 40000, "semente": 7}, {}, lambda e, p: None)
+    assert retomado["resultado"]["pi"] == continuo["pi"], (
+        f"retomar na outra arquitetura mudou o resultado: "
+        f"{retomado['resultado']['pi']} contra {continuo['pi']} de uma execução contínua"
+    )
+    assert retomado["resultado"]["acertos"] == continuo["acertos"]
 
 
 @pytest.mark.integracao

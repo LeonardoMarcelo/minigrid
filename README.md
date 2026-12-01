@@ -224,8 +224,8 @@ uv pip install -e ".[dev]"
 cp .env.exemplo .env
 docker compose up -d --wait
 
-.venv/bin/python -m pytest tests/ -q          # 180 testes
-cd worker-jvm && mvn test                     # 13 testes Java
+.venv/bin/python -m pytest tests/ -q          # 225 testes
+cd worker-jvm && mvn test                     # 54 testes Java
 ```
 
 > **Uma execução por vez.** Os testes de integração compartilham o mesmo Consul

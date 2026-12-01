@@ -113,21 +113,44 @@ def test_tarefa_jvm_nao_e_consumida_por_trabalhador_python(conexao, canal, armaz
     assert mensageria.nome_fila(Runtime.JVM, Afinidade.QUALQUER) not in trabalhador.filas()
 
 
-def test_o_formato_de_checkpoint_do_lado_java_e_o_mesmo_do_python():
-    """A simetria que a migração entre runtimes exige.
+def test_os_dois_lados_leem_a_mesma_tabela_de_neutralidade():
+    """A simetria entre os runtimes é verificada por COMPORTAMENTO, não por grep.
 
-    Os dois lados validam a MESMA regra. Se só um validasse, o outro seria o
-    que quebraria a promessa — e a verificação é feita no código Java, lendo
-    os literais proibidos.
+    Este teste é só a ligação. O julgamento de cada lado é verificado contra
+    `tests/casos_neutralidade.json` em dois lugares que não se conhecem:
+    `test_tipos.py::test_neutralidade_concorda_com_a_tabela_compartilhada` roda
+    `validar_neutro`, e `CheckpointsSimetriaTest.java` roda
+    `Checkpoints.validarNeutro`. Uma divergência quebra um dos dois.
+
+    A versão anterior deste teste lia o `Checkpoints.java` como TEXTO e
+    procurava as palavras "Double" e "Float" — que aparecem no Javadoc da
+    própria classe. Medi: com o corpo da validação sabotado para ACEITAR
+    ponto flutuante, aquele teste continuava verde e o novo falhava em três
+    casos, com a mensagem certa. Foi esse buraco que deixou a divergência real
+    do inteiro de 64 bits conviver com a suíte passando.
+
+    O que este teste garante é que a ligação não seja desfeita em silêncio: se
+    alguém apagar a tabela ou o executor Java, a simetria deixa de ser
+    verificada e ninguém perceberia.
     """
+    import json
     import pathlib
 
-    fonte = pathlib.Path("worker-jvm/src/main/java/br/minigrid/jvm/Checkpoints.java").read_text(
-        encoding="utf-8"
+    tabela = pathlib.Path("tests/casos_neutralidade.json")
+    assert tabela.exists(), "a tabela compartilhada é a fonte única da simetria"
+
+    casos = json.loads(tabela.read_text(encoding="utf-8"))["casos"]
+    assert sum(1 for c in casos if not c["neutro"]) >= 5, (
+        "uma tabela só de casos neutros passaria com a validação desligada"
     )
-    assert "CheckpointNaoNeutro" in fonte
-    assert "Double" in fonte and "Float" in fonte, "o lado Java tem de recusar ponto flutuante"
-    assert "validarNeutro" in fonte
+
+    executor_java = pathlib.Path(
+        "worker-jvm/src/test/java/br/minigrid/jvm/CheckpointsSimetriaTest.java"
+    )
+    assert executor_java.exists(), "o lado Java da simetria desapareceu"
+    assert "casos_neutralidade.json" in executor_java.read_text(encoding="utf-8"), (
+        "o executor Java deixou de ler a tabela compartilhada"
+    )
 
 
 @pytest.mark.skipif(not _maven_disponivel() or _java_home() is None, reason="Maven ou JDK ausente")

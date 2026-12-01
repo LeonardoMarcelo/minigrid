@@ -5,6 +5,8 @@ checkpoint: é a propriedade que permite uma tarefa interrompida num nó aarch64
 retomar num nó x86_64 (requisito E do enunciado).
 """
 
+import json
+
 import pytest
 
 from minigrid.tipos import (
@@ -95,3 +97,49 @@ def test_validar_neutro_nomeia_a_tupla_como_problema_proprio():
         validar_neutro({"par": (1, 2)})
     assert "tuple" in str(erro.value)
     assert "JSON" in str(erro.value)
+
+
+# --- simetria com o lado Java, por COMPORTAMENTO ---------------------------
+# A tabela de casos vive em tests/casos_neutralidade.json e é lida também pelo
+# CheckpointsSimetriaTest.java. Dois executores que não se conhecem, obrigados
+# a concordar com a mesma tabela: é isso que torna a afirmação de simetria
+# verificável em vez de afirmada.
+
+
+def _casos_de_neutralidade():
+    import pathlib
+
+    dados = json.loads(
+        (pathlib.Path(__file__).parent / "casos_neutralidade.json").read_text(encoding="utf-8")
+    )
+    return [pytest.param(c, id=c["nome"]) for c in dados["casos"]]
+
+
+@pytest.mark.parametrize("caso", _casos_de_neutralidade())
+def test_neutralidade_concorda_com_a_tabela_compartilhada(caso):
+    """O julgamento do Python tem de bater com a tabela que o Java também lê.
+
+    Os valores vêm de JSON de propósito: o checkpoint ATRAVESSA como JSON, e o
+    que precisa ser simétrico é o julgamento do que de fato viaja. Um valor que
+    só existe na memória de um dos lados nunca chega ao outro.
+    """
+    # Passa por JSON antes de validar, para o valor ser exatamente o que
+    # chegaria pela rede — e não o literal que o teste digitou.
+    valor = json.loads(json.dumps(caso["valor"]))
+
+    if caso["neutro"]:
+        validar_neutro(valor)  # não levanta
+    else:
+        with pytest.raises(CheckpointNaoNeutro):
+            validar_neutro(valor)
+
+
+def test_a_tabela_de_simetria_cobre_os_dois_veredictos():
+    """Guarda contra a tabela degenerar para só um lado.
+
+    Uma tabela com apenas casos neutros passaria mesmo com a validação
+    desligada — seria o mesmo erro do teste que ela substitui.
+    """
+    casos = [c.values[0] for c in _casos_de_neutralidade()]
+    assert sum(1 for c in casos if c["neutro"]) >= 5
+    assert sum(1 for c in casos if not c["neutro"]) >= 5

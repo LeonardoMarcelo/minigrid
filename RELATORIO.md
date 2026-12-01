@@ -591,12 +591,12 @@ acordaria cego e as tarefas em andamento ficariam órfãs.
 | `requests` | 2.32+ | API HTTP do Consul |
 | `boto3`, `botocore` | 1.35+ | armazém compatível com S3 |
 | `fastapi`, `uvicorn`, `sse-starlette` | — | painel com fluxo de eventos |
-| `pytest`, `pytest-timeout` | 8.3+ | 180 testes, maioria de integração |
+| `pytest`, `pytest-timeout` | 8.3+ | 225 testes, maioria de integração |
 | `ruff` | 0.8+ | lint e formatação |
 | Java | 21 | trabalhador em máquina virtual de processo |
 | `amqp-client` (RabbitMQ) | 5.21 | AMQP no lado JVM |
 | `jackson-databind` | 2.17 | JSON no lado JVM |
-| `junit-jupiter` | 5.10 | 13 testes Java |
+| `junit-jupiter` | 5.10 | 54 testes Java, dos quais 41 verificam a simetria com o Python |
 | Consul | 1.19 | serviço de nomes, eleição, KV |
 | RabbitMQ | 3.13 | mensageria |
 | `rclone serve s3` | — | armazém de blobs |
@@ -914,21 +914,66 @@ Os de configuração e documentação são verificados pela execução do pipeli
 no caso da cadeia de implantação, pelo **script renderizado** pelo Terraform —
 não pelo template, que é onde o erro se esconde.
 
-### O que a auditoria mostrou e não foi corrigido
+### As quatro lacunas de teste, fechadas
 
-Honestidade sobre o limite desta rodada. Três pontos em que a suíte **compra
-mais confiança do que entrega**, todos identificados e nenhum resolvido:
+A auditoria encontrou quatro pontos em que a suíte **comprava mais confiança do
+que entregava** — todos no requisito E, que é onde o relatório mais se apoia.
+Cada um foi fechado com um critério que a suíte antiga não tinha: **sabotei a
+produção e verifiquei que o teste novo falha**, com a mensagem certa.
 
-- Os dois testes de arquitetura cruzada não executam uma linha do MiniGrid:
-  eles rodam programas Python escritos dentro do próprio teste, em dois
-  contêineres. Provam que JSON é JSON em duas arquiteturas, não que
-  `RepositorioCheckpoints` atravessa.
-- O teste de simetria Python↔Java é um `grep` no fonte Java. Ele passaria com o
-  corpo de `validarNeutro` esvaziado, desde que os literais ficassem no
-  arquivo — e foi por isso que o defeito 31 conviveu com a suíte verde.
-- O conserto do defeito 1 (`PedidoDeMigracao`) não é protegido: os testes de
-  integração injetam um dublê que **reimplementa** a linha consertada, então o
-  caminho real nunca é exercitado.
+**O checkpoint cruzado passou a executar o MiniGrid.** Os dois testes rodavam
+programas Python escritos dentro do próprio arquivo de teste, em dois
+contêineres: provavam que `json.dumps` do CPython preserva tipos entre
+arquiteturas — verdadeiro, e nada a ver com o requisito. Apagar
+`middleware/checkpoints.py` inteiro os deixava verdes. Agora o repositório é
+montado em `/app` e os contêineres executam `monte_carlo_pi.executar`,
+`validar_neutro` e `Checkpoint` de verdade; o teste afirma que o resultado da
+retomada na outra arquitetura é **idêntico** ao de uma execução contínua.
+Medido: escreveu em `x86_64`, retomou em `aarch64`, pi igual.
+
+E o `skip` deixou de esconder defeito. Antes, QUALQUER falha do `docker run`
+virava pulo — o teste central do requisito E podia desaparecer em silêncio, e
+era o único pulo do projeto sem guarda no CI. Agora só pula em indisponibilidade
+real de plataforma; falha do código **dentro** do contêiner é erro, com a
+mensagem dizendo isso. Foi essa distinção que expôs, na primeira execução, um
+erro meu na assinatura de `Checkpoint`.
+
+**A simetria Python↔Java passou a ser verificada por comportamento.** Era um
+`grep` que procurava as palavras `Double` e `Float` no fonte Java — palavras que
+estão no *Javadoc* da classe. Agora há uma tabela única,
+`tests/casos_neutralidade.json`, lida por dois executores que não se conhecem:
+`test_tipos.py` roda `validar_neutro` e `CheckpointsSimetriaTest.java` roda
+`Checkpoints.validarNeutro`. Os valores são todos representáveis em JSON de
+propósito — o checkpoint *atravessa* como JSON, e é o julgamento do que de fato
+viaja que precisa ser simétrico. Medido: com a validação Java sabotada para
+ACEITAR ponto flutuante, o teste antigo continuava verde e o novo falhou em três
+casos, dizendo "a JVM aceitou um valor que a tabela diz NÃO ser neutro".
+
+**O conserto do `PedidoDeMigracao` passou a ser protegido.** Os testes de
+integração injetam um dublê que **reimplementa** a linha consertada, inclusive o
+`raise`, então o caminho real nunca era exercitado. Há agora dois testes que
+passam pelo `executar_tarefa` de verdade, na thread principal. Medido: removendo
+o `except PedidoDeMigracao: raise` do executor, o teste falha com
+`TarefaFalhou` — que é exatamente o defeito original, em que o gatilho de
+sobrecarga marcava a tarefa como falhada em vez de migrada.
+
+**O detector de sobrecarga passou a ser testado fora do modo de encenação.** Os
+dois testes do terceiro gatilho usavam `forcar(True)`, e o único teste do
+detector assertava `_cpus >= 0.1` e `carga_por_cpu() >= 0.0`, que passariam com
+qualquer implementação. Medido: trocar `sobrecarregado()` por `return
+self._forcado` — apagando a detecção real inteira — deixava a suíte verde.
+Agora há um teste com limiar abaixo da carga e outro com limiar inalcançável:
+qualquer implementação que devolva constante falha em um dos dois.
+
+**E a tabela de conformidade deixou de citar provas que não provavam.** Quatro
+linhas apontavam para o lugar errado: "ao menos um nó em arquitetura diferente"
+citava um teste que só prova que o QEMU está ativo na máquina de quem roda; "o
+coordenador com duas réplicas" citava um teste do painel que registra dois
+serviços fictícios à mão; "os cinco estados divulgados" citava um teste que
+publica **um**; e "absorve o trabalhador quando ele aparece" apontava para o
+teste da primeira metade do requisito — a segunda metade não tinha prova
+nenhuma. Escrevi o teste que faltava (publica com ninguém consumindo, confirma
+que a tarefa espera, e só então liga o trabalhador) e corrigi as citações.
 
 Também ficaram sem correção, com o risco declarado: a ausência de
 `check-and-set` nas escritas do KV (duas réplicas materializam, e a última a
