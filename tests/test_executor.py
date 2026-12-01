@@ -20,6 +20,7 @@ from minigrid.tarefas_exemplo import contar_primos, monte_carlo_pi
 from minigrid.tipos import (
     Afinidade,
     DescritorTarefa,
+    PedidoDeMigracao,
     Runtime,
     TarefaExcedeuTempo,
     TarefaFalhou,
@@ -154,3 +155,54 @@ def test_progresso_reportado_tem_duas_casas_decimais():
     )
     assert progressos and all(len(p.split(".")[1]) == 2 for p in progressos)
     assert progressos[-1] == "1.00"
+
+
+# --- o gatilho de sobrecarga atravessando o executor REAL ------------------
+# Esta seção existe porque o conserto que a tornou possível não tinha teste.
+#
+# `PedidoDeMigracao` é levantada pelo `salvar` do trabalhador quando o nó se
+# detecta sobrecarregado, e tem de atravessar o quadro da tarefa até o
+# trabalhador SEM ser convertida em falha. O executor tem um `except
+# PedidoDeMigracao: raise` explícito antes do `except Exception` genérico
+# justamente para isso.
+#
+# Esse conserto já custou seis testes uma vez, e mesmo assim ficou
+# desprotegido: os testes de integração do trabalhador injetam um dublê
+# (`_executar_sem_alarme`) que REIMPLEMENTA a linha consertada, inclusive o
+# `raise`. Apagar as linhas do executor real deixava os 196 testes verdes
+# enquanto o terceiro gatilho de migração parava de funcionar em produção.
+
+
+def test_pedido_de_migracao_atravessa_o_executor_real_sem_virar_falha():
+    """O `except Exception` genérico não pode engolir o pedido de migração.
+
+    Se engolir, a tarefa é marcada `falhou` — confirmada e removida da fila —
+    em vez de devolvida para outro nó. O gatilho de sobrecarga do requisito E
+    deixa de existir, e o sintoma (tarefas falhando sob carga) não aponta para
+    a causa.
+    """
+    codigo = (
+        "def executar(entrada, estado, salvar):\n"
+        "    salvar({'passo': 1}, '0.10')\n"
+        "    return {'nunca': 'chega aqui'}\n"
+    )
+
+    def salvar_que_pede_migracao(_estado, _progresso):
+        raise PedidoDeMigracao("nó sobrecarregado")
+
+    with pytest.raises(PedidoDeMigracao):
+        executar_tarefa(descritor(codigo), {}, salvar_que_pede_migracao)
+
+
+def test_pedido_de_migracao_nao_e_confundido_com_falha_de_codigo():
+    """A distinção que importa: erro do código do usuário SIM vira TarefaFalhou."""
+    codigo = (
+        "def executar(entrada, estado, salvar):\n"
+        "    raise ValueError('defeito de verdade na tarefa')\n"
+    )
+    with pytest.raises(TarefaFalhou) as erro:
+        executar_tarefa(descritor(codigo), {}, lambda e, p: None)
+    assert "defeito de verdade" in str(erro.value)
+    # E não é o inverso: uma falha de código não pode virar pedido de migração,
+    # senão a tarefa voltaria à fila para falhar em laço em todos os nós.
+    assert not isinstance(erro.value, PedidoDeMigracao)

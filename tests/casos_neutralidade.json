@@ -1,0 +1,87 @@
+{
+  "_comentario": [
+    "FONTE ÚNICA da verdade sobre neutralidade de checkpoint.",
+    "",
+    "Lida por DOIS executores que não se conhecem: tests/test_tipos.py, que roda",
+    "`validar_neutro` do Python, e CheckpointsSimetriaTest.java, que roda",
+    "`Checkpoints.validarNeutro`. Os dois têm de concordar com a coluna `neutro`.",
+    "",
+    "Antes disto, a simetria era 'verificada' por um teste que lia o Checkpoints.java",
+    "como TEXTO e procurava as palavras 'Double' e 'Float' — que estão no Javadoc da",
+    "classe. Ele passaria com o corpo de validarNeutro inteiro apagado, e foi por isso",
+    "que a divergência do inteiro de 64 bits conviveu com a suíte verde.",
+    "",
+    "Todos os valores aqui são representáveis em JSON, e isso é deliberado, não",
+    "limitação: o checkpoint ATRAVESSA como JSON. Um valor que só existe na memória de",
+    "um dos lados (tuple, set, Character) nunca chega ao outro, e a validação dele é",
+    "assunto de cada linguagem — há testes próprios para esses casos nos dois lados.",
+    "O que precisa ser simétrico é o julgamento do que de fato viaja."
+  ],
+  "casos": [
+    { "nome": "inteiro pequeno", "valor": { "x": 1 }, "neutro": true },
+    { "nome": "zero", "valor": { "x": 0 }, "neutro": true },
+    { "nome": "inteiro negativo", "valor": { "x": -42 }, "neutro": true },
+    { "nome": "string", "valor": { "x": "texto" }, "neutro": true },
+    { "nome": "string vazia", "valor": { "x": "" }, "neutro": true },
+    { "nome": "booleano", "valor": { "x": true }, "neutro": true },
+    { "nome": "nulo", "valor": { "x": null }, "neutro": true },
+    { "nome": "lista de inteiros", "valor": { "x": [1, 2, 3] }, "neutro": true },
+    { "nome": "lista vazia", "valor": { "x": [] }, "neutro": true },
+    { "nome": "mapa aninhado", "valor": { "x": { "y": { "z": 1 } } }, "neutro": true },
+    { "nome": "mapa vazio", "valor": { "x": {} }, "neutro": true },
+    {
+      "nome": "progresso como string decimal (a forma recomendada)",
+      "valor": { "progresso": "0.314159", "bloco": 3 },
+      "neutro": true
+    },
+    {
+      "nome": "teto do inteiro de 64 bits com sinal",
+      "valor": { "x": 9223372036854775807 },
+      "neutro": true,
+      "porque": "é o maior `long` da JVM; cabe nos dois lados"
+    },
+    {
+      "nome": "piso do inteiro de 64 bits com sinal",
+      "valor": { "x": -9223372036854775808 },
+      "neutro": true,
+      "porque": "é o menor `long` da JVM"
+    },
+
+    {
+      "nome": "ponto flutuante",
+      "valor": { "x": 1.5 },
+      "neutro": false,
+      "porque": "representação binária depende da plataforma; guardar como string decimal"
+    },
+    {
+      "nome": "ponto flutuante aninhado em lista",
+      "valor": { "a": { "b": [1, 2.5] } },
+      "neutro": false,
+      "porque": "a validação tem de descer na estrutura, não olhar só o primeiro nível"
+    },
+    {
+      "nome": "ponto flutuante que parece inteiro",
+      "valor": { "x": 2.0 },
+      "neutro": false,
+      "porque": "2.0 é float nos dois lados, e um round-trip pode virar 2 ou 2.0"
+    },
+    {
+      "nome": "inteiro um acima do teto de 64 bits",
+      "valor": { "x": 9223372036854775808 },
+      "neutro": false,
+      "porque": "Python representa, a JVM não: o Jackson devolve BigInteger e recusa"
+    },
+    {
+      "nome": "inteiro um abaixo do piso de 64 bits",
+      "valor": { "x": -9223372036854775809 },
+      "neutro": false,
+      "porque": "mesmo motivo, no outro extremo"
+    },
+    {
+      "nome": "inteiro absurdamente grande",
+      "valor": { "x": 1180591620717411303424 },
+      "neutro": false,
+      "porque": "2^70; o caso que originalmente expôs a assimetria"
+    }
+  ]
+}

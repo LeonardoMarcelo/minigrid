@@ -34,7 +34,7 @@ falta — não item a justificar.
 | Middleware orientado a mensagens | RabbitMQ, `middleware/mensageria.py` | `test_mensageria.py` (12 testes) |
 | Filas persistentes; nada se perde com trabalhador desligado | filas `durable`, `delivery_mode=2` | `test_tarefa_publicada_sem_nenhum_consumidor_espera_na_fila` |
 | Desacoplamento no tempo | idem | `test_trabalhador.py::test_tarefa_com_afinidade_que_ninguem_atende_espera_na_fila` |
-| Os cinco estados divulgados em publicação/assinatura | exchange `minigrid.eventos` | `test_evento_chega_a_todos_os_assinantes_do_padrao` |
+| Os cinco estados divulgados em publicação/assinatura | exchange `minigrid.eventos` | `test_contrato.py` (os cinco no enum) + `test_migracao.py` (`migrada`), `test_trabalhador.py` (`concluida`, `falhou`), `test_coordenador.py` (`recebida`, `em_execucao`) |
 | Vários clientes e um painel podem acompanhar | fila exclusiva por assinante | `test_painel.py::test_fluxo_sse_emite_o_evento_publicado` |
 | Classificação dos fluxos (sincronismo, persistência, granularidade) | — | relatório §3, 15 fluxos |
 
@@ -46,7 +46,7 @@ falta — não item a justificar.
 | Limites de CPU e memória definidos | `docker-compose.yml` `deploy.resources.limits` | cpus 0.50, memory 512M, pids 128 |
 | Isolamento por namespaces e camadas | contêiner | relatório §4.1 |
 | Segundo tipo: máquina virtual de processo | `worker-jvm/` | `ExecutorBytecodeTest` (13 testes) |
-| Ao menos um nó em arquitetura diferente | `terraform/modules/computacao` (`t4g.small`) | `test_checkpoint_cruzado.py::test_as_duas_arquiteturas_sao_de_fato_diferentes` |
+| Ao menos um nó em arquitetura diferente | `terraform/modules/computacao` (`t4g.small`) | a matriz do CI roda a suíte em `aarch64` NATIVO e falha se `uname -m` não bater (`validar.yml`); o `t4g.small` em si é verificado por `terraform validate` |
 | Qual interface cada ambiente imita | — | relatório §4.1 |
 | Comparação de custo de inicialização e isolamento | `scripts/medir-ambientes.sh` | relatório §4.2, números medidos |
 
@@ -69,7 +69,7 @@ falta — não item a justificar.
 |---|---|---|
 | Trabalhadores sem endereço fixo | `middleware/descoberta.py` | `test_descoberta.py` (13 testes) |
 | Cada um se registra ao iniciar | `RegistroTrabalhador.entrar` | `test_trabalhador_registrado_aparece_entre_os_saudaveis` |
-| Coordenador com ao menos duas réplicas | `coordenador-1` e `-2` no compose | `test_painel.py::test_coordenadores_mostram_qual_e_o_lider` |
+| Coordenador com ao menos duas réplicas | `coordenador-1` e `-2` no compose | `test_cliente.py` (duas réplicas gRPC reais com eleição real) e `test_eleicao.py::test_um_dos_dois_assume_e_o_outro_nao` |
 | Eleição automática em caso de falha | `coordenador/eleicao.py` | `test_eleicao.py::test_standby_assume_quando_o_lider_cai` (failover medido) |
 | Estrutura de nomes e chaves explicada | — | relatório §6.1 |
 | Tempo de expiração das sessões | TTL 10s, LockDelay 2s | relatório §6.3 e §6.4 |
@@ -83,7 +83,7 @@ falta — não item a justificar.
 | Sobe de forma coordenada com `docker compose up` | `depends_on` com `service_healthy` | `docker compose up -d --wait` |
 | Ambiente não-contêiner iniciado por script documentado | `scripts/iniciar-worker-jvm.sh` | documentado no README §5 |
 | Sistema funciona antes de o trabalhador se registrar | consumo de fila, sem lista de nós | `test_jvm_integracao.py::test_o_sistema_funcionava_antes_do_worker_jvm_existir` |
-| Absorve o trabalhador quando ele aparece | idem | idem |
+| Absorve o trabalhador quando ele aparece | consumo de fila, sem lista de nós | `test_trabalhador.py::test_trabalhador_que_sobe_depois_consome_o_que_estava_esperando` — **ver ressalva no relatório §9**: o caminho ponta a ponta do worker JVM pela fila não tem teste automatizado |
 
 ## Artefatos de entrega
 
@@ -92,7 +92,7 @@ falta — não item a justificar.
 | Diagrama de arquitetura | `diagrama/arquitetura.mmd` + `.png` | camadas, caminho da tarefa, serviço de nomes, réplicas, virtualização por nó |
 | Diagrama de fluxo (extra) | `diagrama/fluxo-tarefa.mmd` + `.png` | sequência completa, incluindo migração |
 | Relatório técnico | `RELATORIO.md` | 9 seções; as 7 exigidas mais limitações e defeitos |
-| Código-fonte | `minigrid/`, `worker-jvm/` | 180 testes Python (179 no CI, 1 pulo intencional) + 13 Java |
+| Código-fonte | `minigrid/`, `worker-jvm/` | 225 testes Python + 54 Java, com uma tabela de casos compartilhada entre os dois |
 | Receita de infraestrutura | `docker/`, `docker-compose.yml`, `terraform/` | `terraform validate` passa |
 | README com instruções | `README.md` | AWS como caminho principal, onboarding do grupo, aviso de custo |
 | Roteiro do vídeo | `docs/VIDEO.md` | as 5 cenas exigidas, com falas |

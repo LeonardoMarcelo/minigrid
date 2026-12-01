@@ -10,6 +10,7 @@ E o teste do desacoplamento no tempo: tarefa com afinidade que ninguém atende
 espera na fila em vez de ser recusada. É o requisito C em uma asserção.
 """
 
+import os
 import threading
 
 import pytest
@@ -319,3 +320,102 @@ def test_entrada_sem_uri_continua_viajando_na_mensagem(sistema):
     sistema.submeter(descritor("t-inline", codigo=codigo, entrada={"x": 21}))
     assert esperar_ate(lambda: Estado.CONCLUIDA in sistema.estados_de("t-inline"), limite_s=20)
     assert b"42" in sistema.armazem.ler("s3://minigrid/resultados/t-inline")
+
+
+def test_trabalhador_que_sobe_depois_consome_o_que_estava_esperando(
+    conexao, canal, armazem, consul
+):
+    """Requisito G, a segunda metade: o sistema ABSORVE o nó quando ele aparece.
+
+    A tabela de conformidade afirmava isto e apontava para o mesmo teste da
+    primeira metade — `test_o_sistema_funcionava_antes_do_worker_jvm_existir`,
+    que verifica apenas `message_count >= 1`, ou seja, que a tarefa ESPERA.
+    Provava que ela não é recusada, e nada sobre ser absorvida depois. A
+    segunda metade não tinha prova nenhuma; esta é ela.
+
+    A ordem aqui é o teste: publica com ninguém consumindo, confirma que a
+    tarefa está parada na fila, e SÓ ENTÃO liga o trabalhador. Se a absorção
+    dependesse de o nó existir antes da submissão, isto falharia.
+    """
+    sistema = _Sistema(conexao, canal, armazem, consul)  # construído, NÃO iniciado
+    try:
+        sistema.submeter(descritor("t-absorvida"))
+
+        # Ninguém consumindo: a tarefa tem de estar parada na fila durável.
+        assert esperar_ate(
+            lambda: (
+                canal.queue_declare(
+                    mensageria.nome_fila(Runtime.PYTHON, Afinidade.QUALQUER),
+                    durable=True,
+                    passive=True,
+                ).method.message_count
+                >= 1
+            ),
+            limite_s=10,
+        ), "a tarefa não ficou esperando na fila"
+        assert Estado.EM_EXECUCAO not in sistema.estados_de("t-absorvida")
+
+        # Agora o nó aparece. Ninguém reconfigura nada, ninguém resubmete.
+        sistema.iniciar()
+
+        assert esperar_ate(
+            lambda: Estado.CONCLUIDA in sistema.estados_de("t-absorvida"), limite_s=25
+        ), (
+            "o trabalhador subiu e NÃO absorveu a tarefa que já esperava — "
+            "é a segunda metade do requisito G"
+        )
+        assert b"42" in armazem.ler("s3://minigrid/resultados/t-absorvida")
+    finally:
+        sistema.parar()
+
+
+# --- o caminho de PRODUÇÃO do detector de sobrecarga -----------------------
+# O terceiro gatilho de migração do requisito E era verificado apenas no seu
+# modo de encenação: os dois testes de migração por sobrecarga chamam
+# `forcar(True)`, e o único teste do detector assertava `_cpus >= 0.1` e
+# `carga_por_cpu() >= 0.0` — que passariam com qualquer implementação.
+#
+# Medi: trocar `sobrecarregado()` por `return self._forcado`, apagando a
+# detecção real inteira, deixava a suíte verde.
+
+
+def test_sobrecarregado_dispara_pela_carga_real_sem_forcar():
+    """Limiar abaixo da carga atual: o veredito vem do cgroup, não do gancho."""
+    from minigrid.trabalhador.sobrecarga import DetectorSobrecarga
+
+    # Limiar negativo é menor que qualquer carga possível, inclusive zero, e
+    # não depende de a máquina estar ocupada no momento do teste — o que
+    # tornaria o teste intermitente.
+    detector = DetectorSobrecarga(limiar_carga=-1.0)
+    assert not detector._forcado, "o gancho de encenação não deve estar ligado"
+    assert detector.sobrecarregado(), (
+        "com limiar abaixo da carga medida, o detector tem de acusar sobrecarga "
+        "pelo caminho de produção"
+    )
+
+
+def test_nao_sobrecarregado_com_limiar_inalcancavel():
+    """E o contrário: limiar altíssimo não acusa nada.
+
+    Com os dois testes juntos, uma implementação que devolvesse constante —
+    `True` ou `False` — falha em um deles. Era o que faltava.
+    """
+    from minigrid.trabalhador.sobrecarga import DetectorSobrecarga
+
+    detector = DetectorSobrecarga(limiar_carga=10_000.0)
+    assert not detector.sobrecarregado()
+
+
+def test_carga_por_cpu_divide_pelas_cpus_do_cgroup():
+    """A divisão é o ponto: `loadavg` cru num contêinerlimitado mentiria.
+
+    Um contêiner com `cpus: 0.5` num host de 10 núcleos vê o loadavg do HOST.
+    Sem dividir pelo que o cgroup concede, o detector acharia que está
+    tranquilo enquanto a sua fatia está saturada.
+    """
+    from minigrid.trabalhador.sobrecarga import DetectorSobrecarga
+
+    detector = DetectorSobrecarga()
+    assert detector._cpus > 0
+    esperado = os.getloadavg()[0] / detector._cpus
+    assert abs(detector.carga_por_cpu() - esperado) < 1e-9
