@@ -591,7 +591,7 @@ acordaria cego e as tarefas em andamento ficariam órfãs.
 | `requests` | 2.32+ | API HTTP do Consul |
 | `boto3`, `botocore` | 1.35+ | armazém compatível com S3 |
 | `fastapi`, `uvicorn`, `sse-starlette` | — | painel com fluxo de eventos |
-| `pytest`, `pytest-timeout` | 8.3+ | 165 testes, maioria de integração |
+| `pytest`, `pytest-timeout` | 8.3+ | 180 testes, maioria de integração |
 | `ruff` | 0.8+ | lint e formatação |
 | Java | 21 | trabalhador em máquina virtual de processo |
 | `amqp-client` (RabbitMQ) | 5.21 | AMQP no lado JVM |

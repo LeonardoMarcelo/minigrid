@@ -792,8 +792,10 @@ faltar nada na gravação:
    `migrada`; a tarefa retoma em outro nó **do checkpoint**, com o progresso não
    voltando a zero — e, no caso mais forte, cruzando de `aarch64` para `x86_64`.
 5. Eleição: `docker stop coordenador-1`; o lock no Consul é liberado;
-   `coordenador-2` assume em menos de 20 segundos; o cliente continua submetendo
-   sem reconfigurar nada.
+   `coordenador-2` assume em cerca de 25 segundos — o número medido, não os 20
+   que este documento prometia antes de a medição existir (ver a seção do prazo
+   de failover: o Consul aplica até o dobro do TTL antes de invalidar a sessão);
+   o cliente continua submetendo sem reconfigurar nada.
 
 O `scripts/demo.sh` executa os passos 2 a 5 em sequência, para a gravação sair
 limpa sem digitação ao vivo.

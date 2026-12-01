@@ -92,7 +92,7 @@ falta — não item a justificar.
 | Diagrama de arquitetura | `diagrama/arquitetura.mmd` + `.png` | camadas, caminho da tarefa, serviço de nomes, réplicas, virtualização por nó |
 | Diagrama de fluxo (extra) | `diagrama/fluxo-tarefa.mmd` + `.png` | sequência completa, incluindo migração |
 | Relatório técnico | `RELATORIO.md` | 9 seções; as 7 exigidas mais limitações e defeitos |
-| Código-fonte | `minigrid/`, `worker-jvm/` | 165 testes Python + 13 Java |
+| Código-fonte | `minigrid/`, `worker-jvm/` | 180 testes Python (179 no CI, 1 pulo intencional) + 13 Java |
 | Receita de infraestrutura | `docker/`, `docker-compose.yml`, `terraform/` | `terraform validate` passa |
 | README com instruções | `README.md` | AWS como caminho principal, onboarding do grupo, aviso de custo |
 | Roteiro do vídeo | `docs/VIDEO.md` | as 5 cenas exigidas, com falas |
