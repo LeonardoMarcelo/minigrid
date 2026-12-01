@@ -56,6 +56,7 @@ zip -r -q "$ZIP" . \
   -x '.conta-aws' \
   -x '**/*.auto.tfvars' \
   -x '*.egg-info/*' \
+  -x 'desc.md' \
   -x "$ZIP"
 ok "$(du -h "$ZIP" | cut -f1) em $ZIP"
 
