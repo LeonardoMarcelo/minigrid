@@ -7,7 +7,24 @@ on:
   workflow_run:
     workflows: ["Imagens"]
     types: [completed]
+  # Mudança que NÃO precisa de imagem nova, mas precisa chegar às instâncias:
+  # o `docker-compose.yml` e os scripts viajam por `git pull`, não dentro da
+  # imagem. Sem este gatilho, alterar o compose não produzia efeito nenhum no
+  # ambiente — o Imagens não dispara por esses caminhos (e não deve: a imagem
+  # não mudou), então o Implantar nunca era chamado.
+  push:
+    branches: [main]
+    paths:
+      - "docker-compose.yml"
+      - "scripts/**"
   workflow_dispatch:
+
+# Duas implantações simultâneas na mesma instância se atropelariam: um `git
+# pull` no meio do `up -d` do outro. Um push que mexa em código E no compose
+# dispara os dois caminhos, então isto não é hipotético.
+concurrency:
+  group: implantar-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -30,6 +47,7 @@ jobs:
     if: >-
       needs.conta.outputs.configurada == 'true' &&
       (github.event_name == 'workflow_dispatch' ||
+       github.event_name == 'push' ||
        github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
     steps:

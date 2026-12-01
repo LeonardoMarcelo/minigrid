@@ -20,6 +20,8 @@ RAIZ="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 exigir_conta_aws
 
 REPO="${REPO_GITHUB:-LeonardoMarcelo/minigrid}"
+DONO="${REPO%%/*}"
+NOME_REPO="${REPO##*/}"
 NOME_ROLE="minigrid-github-actions"
 PROVEDOR="token.actions.githubusercontent.com"
 ARN_PROVEDOR="arn:aws:iam::${CONTA_ESPERADA}:oidc-provider/${PROVEDOR}"
@@ -39,6 +41,21 @@ secao "Role $NOME_ROLE"
 # A condição `sub` restringe a confiança a ESTE repositório. Sem ela qualquer
 # repositório do GitHub poderia assumir a role — é o erro de configuração mais
 # comum com OIDC, e o mais caro.
+#
+# DOIS formatos, e o segundo custou uma depuração inteira. O GitHub passou a
+# emitir o `sub` com os IDs numéricos imutáveis do dono e do repositório:
+#
+#   repo:LeonardoMarcelo@94540229/minigrid@1476068153:ref:refs/heads/main
+#
+# em vez do antigo `repo:DONO/REPO:ref:...`. É proteção contra reuso de nome —
+# se alguém renomear o usuário, uma política baseada só no nome deixaria de
+# valer (ou passaria a valer para outro). O efeito aqui foi
+# `Not authorized to perform sts:AssumeRoleWithWebIdentity`, com a política
+# aparentemente CORRETA: só o CloudTrail, mostrando o `sub` realmente
+# apresentado, revelou a diferença.
+#
+# Os dois padrões ficam aceitos porque o formato novo está em implantação e
+# ainda há contas servindo o antigo.
 POLITICA_CONFIANCA=$(cat <<JSON
 {
   "Version": "2012-10-17",
@@ -48,7 +65,12 @@ POLITICA_CONFIANCA=$(cat <<JSON
     "Action": "sts:AssumeRoleWithWebIdentity",
     "Condition": {
       "StringEquals": { "${PROVEDOR}:aud": "sts.amazonaws.com" },
-      "StringLike": { "${PROVEDOR}:sub": "repo:${REPO}:*" }
+      "StringLike": {
+        "${PROVEDOR}:sub": [
+          "repo:${REPO}:*",
+          "repo:${DONO}@*/${NOME_REPO}@*:*"
+        ]
+      }
     }
   }]
 }
