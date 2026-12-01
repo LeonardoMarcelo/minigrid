@@ -287,11 +287,23 @@ def test_demo_oferece_limpar_ensaios_anteriores() -> None:
     """
     texto = DEMO.read_text(encoding="utf-8")
     assert "--limpar)" in texto
-    # Reiniciar antes de purgar: purgar primeiro deixaria o trabalhador
-    # devolver a tarefa que ele segura DEPOIS da purga.
-    pos_restart = texto.index("docker compose restart trabalhador")
-    pos_purga = texto.index("/contents")
-    assert pos_restart < pos_purga, "purgar antes de reiniciar deixa resto na fila"
+
+    # A ORDEM é o conteúdo deste teste: parar, purgar, religar.
+    #
+    # A purga do RabbitMQ remove só mensagens PRONTAS — a que um trabalhador
+    # segura está não-confirmada e sobrevive. Então ele sai primeiro, e tem de
+    # ficar fora DURANTE a purga. Com `restart` ele voltava antes dela e pegava
+    # a tarefa devolvida, que sobrevivia como não-confirmada: medido na
+    # instância, a fila seguia com uma mensagem depois de "limpar".
+    bloco = texto[texto.index('if [ "$LIMPAR" = "sim" ]') :]
+    bloco = bloco[: bloco.index('if [ "$EXTRA" = "sim" ]')]
+    pos_stop = bloco.index("docker stop minigrid-trabalhador")
+    pos_purga = bloco.index("/contents")
+    pos_start = bloco.index("docker start minigrid-trabalhador")
+    assert pos_stop < pos_purga < pos_start, (
+        "a purga tem de acontecer com o trabalhador FORA, senão a mensagem "
+        "que ele segura sobrevive como não-confirmada"
+    )
 
 
 @pytest.mark.parametrize("script", sorted(LIB.glob("*.py")))

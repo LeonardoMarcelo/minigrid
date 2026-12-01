@@ -183,16 +183,27 @@ if quer_cena 4; then
   # amostras por segundo, então 600 milhões dão uns 6 minutos de folga.
   if [ "$LIMPAR" = "sim" ]; then
     narrar "Limpando tarefas de ensaios anteriores"
-    # Reiniciar os trabalhadores devolve o que eles seguram; purgar as filas
-    # descarta o que está esperando. A ordem importa: purgar primeiro deixaria
-    # o trabalhador devolver a tarefa DEPOIS da purga.
-    docker compose restart trabalhador >/dev/null 2>&1 || true
-    sleep 6
-    for f in python.qualquer python.amd64 python.arm64 jvm.qualquer; do
+    # PARAR, purgar, RELIGAR — nesta ordem, e cada passo por um motivo:
+    #
+    # A purga do RabbitMQ remove só as mensagens PRONTAS; a que um trabalhador
+    # já segura está não-confirmada e sobrevive a ela. Então o trabalhador tem
+    # de sair primeiro, devolvendo o que segura à fila.
+    #
+    # E tem de ficar FORA durante a purga. Minha primeira versão usava
+    # `restart`: o trabalhador voltava em segundos, pegava a tarefa devolvida
+    # antes de a purga rodar, e ela sobrevivia como não-confirmada. Medido —
+    # a fila seguia com uma mensagem depois de "limpar".
+    docker stop minigrid-trabalhador >/dev/null 2>&1 || true
+    sleep 3
+    for f in python.qualquer python.amd64 python.arm64 \
+             jvm.qualquer jvm.amd64 jvm.arm64 \
+             legado.qualquer legado.amd64 legado.arm64; do
       curl_rabbit -XDELETE \
         "localhost:15672/api/queues/%2F/minigrid.tarefas.$f/contents" >/dev/null 2>&1 || true
     done
-    ok "filas esvaziadas e trabalhador reiniciado"
+    docker start minigrid-trabalhador >/dev/null 2>&1 || true
+    sleep 5
+    ok "filas esvaziadas com o trabalhador fora, e ele religado"
   fi
 
   if [ "$EXTRA" = "sim" ]; then
