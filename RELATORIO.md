@@ -975,6 +975,64 @@ teste da primeira metade do requisito — a segunda metade não tinha prova
 nenhuma. Escrevi o teste que faltava (publica com ninguém consumindo, confirma
 que a tarefa espera, e só então liga o trabalhador) e corrigi as citações.
 
+**33. A EC2 recusa acento na descrição de grupo de segurança.** Quatro campos
+`description` do módulo de rede estavam escritos em português com acento, como
+todo o resto do projeto. `terraform fmt`, `validate` e `plan` passaram nos três
+— a validação do Terraform não conhece essa regra. Só o `apply` falhou, já
+depois de criar a VPC, com `Character sets beyond ASCII are not supported`. É um
+limite da API da EC2, não do Terraform, e por isso nenhuma verificação local
+poderia tê-lo pego. As quatro descrições foram desacentuadas; o resto do projeto
+segue em português.
+
+**34. A role do OIDC confiava num formato de `sub` que o GitHub não envia.** A
+política de confiança casava `repo:LeonardoMarcelo/minigrid:*`, que é o formato
+documentado. O valor real que chegou era
+`repo:LeonardoMarcelo@<id>/minigrid@<id>:ref:refs/heads/main` — com os
+identificadores numéricos interpolados, uma variante que o repositório passou a
+emitir. Conferi a política de confiança três vezes concluindo "está correta",
+porque conferia contra a minha *suposição* do valor; quem revelou o `sub`
+efetivo foi o `userIdentity` do CloudTrail. No caminho, também interpretei mal o
+`simulate-principal-policy`: ele avalia políticas de identidade, não de
+confiança, e o `implicitDeny` que ele devolvia não dizia nada sobre o problema.
+A política passou a aceitar os dois formatos. A lição que fica é de método: para
+uma afirmação sobre o que um sistema externo *envia*, ler a configuração do lado
+de cá não é evidência.
+
+**35. O roteiro da demonstração não rodava onde a demonstração acontece.** O
+`demo.sh` formatava a saída do Consul com `$RAIZ/.venv/bin/python`. Não existe
+ambiente virtual nas instâncias EC2 — as imagens são contêineres —, então a
+primeira cena falhava exatamente na máquina em que o vídeo seria gravado. Passou
+a usar o `python3` do sistema. O defeito sobreviveu porque o script só havia
+sido exercitado na máquina de desenvolvimento, onde o venv existe.
+
+**36. A tarefa da cena de migração terminava antes de dar tempo de migrá-la.** O
+roteiro pedia 40 milhões de amostras e o script submetia 20 milhões. Medido nas
+instâncias: cerca de 1,6 milhão de amostras por segundo, ou seja, a tarefa
+*concluía* em menos de meio minuto — a cena que o enunciado exige simplesmente
+não acontecia, e a primeira tentativa de gravação a perdeu por isso. São 600
+milhões agora, aproximadamente seis minutos de folga.
+
+**37. A cena da eleição derrubava a réplica errada na metade das vezes.** O
+roteiro e o script paravam `minigrid-coordenador-1` por suposição. As duas
+réplicas sobem idênticas e qualquer uma pode vencer a disputa pelo lock: quando
+a líder era a `coordenador-2`, o comando matava o *standby*, e aí não há eleição
+alguma a mostrar — o líder continua líder. Ambos passaram a resolver o líder
+pelo serviço de nomes antes de escolher o alvo.
+
+**38. A narração da eleição contradizia o comando que a acompanhava.** O texto
+falava de morte abrupta, sessão não renovada e expiração de TTL, enquanto o
+comando era `docker stop` — que envia SIGTERM, o caminho *ordenado*, em que o
+próprio coordenador libera o lock antes de sair. Quem assistisse veria a troca
+em cerca de dois segundos ouvindo uma explicação de vinte. Virou `docker kill`,
+e o contraste entre os dois modos passou a ser material da narração, que é onde
+ele ensina algo: ordenado ~2 s porque o lock é liberado, abrupto ~20 s porque
+ninguém libera nada e só o TTL resolve.
+
+**39. A legenda afirmava um número medido em outra máquina.** O `.srt` dizia
+"25,5 segundos", decompostos em 20,1 e 2,2 — uma medição local que não se
+reproduz nas instâncias. Como a legenda é gerada a partir de uma tabela de
+narração, e não escrita à mão, bastou corrigir a tabela e regerar.
+
 Também ficaram sem correção, com o risco declarado: a ausência de
 `check-and-set` nas escritas do KV (duas réplicas materializam, e a última a
 escrever vence, podendo regredir o estado exibido); o campo `tentativas`, que a
