@@ -49,6 +49,14 @@ PERMITIDOS = frozenset(
 # (`exemplo.com`, `exemplo.invalido`) de ponta a ponta — o README, o
 # `terraform.tfvars` e o workflow de destruição, todos com o mesmo padrão.
 # Liberar o sufixo mantém a convenção sem abrir a porta para endereço real.
+# Domínios inteiros liberados, porque nenhum endereço neles identifica uma
+# pessoa. `users.noreply.github.com` é o caso central: o GitHub o emite
+# justamente para que o commit não carregue e-mail real, e aceitá-lo por
+# domínio também cobre a forma ABREVIADA que aparece em comentário e em
+# mensagem de commit — foi ela que reprovou a primeira versão deste teste,
+# porque `...@users.noreply.github.com` casa como endereço próprio.
+DOMINIOS_LIBERADOS = ("users.noreply.github.com",)
+
 DOMINIOS_DE_EXEMPLO = (
     "example.com",
     "example.org",
@@ -89,7 +97,7 @@ def _nao_permitidos(texto: str) -> list[str]:
         endereco = bruto.lower()
         if endereco in PERMITIDOS:
             continue
-        if any(endereco.endswith(d) for d in DOMINIOS_DE_EXEMPLO):
+        if any(endereco.endswith(d) for d in DOMINIOS_LIBERADOS + DOMINIOS_DE_EXEMPLO):
             continue
         achados.append(bruto)
     return achados
