@@ -213,9 +213,14 @@ def test_demo_detecta_migracao_pelo_trabalhador_nao_pela_arquitetura() -> None:
     """
     texto = DEMO.read_text(encoding="utf-8")
     assert "ler_campo trabalhador" in texto
-    assert "nenhuma migração observada" in texto, (
+    # O caminho negativo precisa existir E não afirmar migração. Ancoro na
+    # frase que o distingue, e no fato de ele mostrar o estado da tarefa —
+    # é o estado `migrada` que prova o que o enunciado pede, mesmo quando
+    # ninguém retomou dentro da janela.
+    assert "ninguém retomou a tarefa" in texto, (
         "sem o caminho negativo, a cena afirma migração que não aconteceu"
     )
+    assert "estado da tarefa = $EST" in texto
 
 
 def test_ajuda_do_demo_nao_vaza_codigo() -> None:
@@ -270,6 +275,23 @@ def test_demo_acha_o_conteiner_pela_identidade_do_trabalhador() -> None:
     texto = DEMO.read_text(encoding="utf-8")
     assert "conteiner_do_trabalhador" in texto
     assert "{{.Config.Hostname}}" in texto
+
+
+def test_demo_oferece_limpar_ensaios_anteriores() -> None:
+    """Ensaios repetidos bloqueiam a cena seguinte, e isso custou um ensaio.
+
+    Cada tarefa da cena 4 tem 600M amostras e leva uns 6 minutos. Com
+    `prefetch=1`, um trabalhador segura uma tarefa só — então a tarefa do
+    ensaio seguinte fica ESPERANDO na fila e a cena parece falhar, mesmo com
+    tudo funcionando. Medido: `prontas=2 consumidores=1` na fila amd64.
+    """
+    texto = DEMO.read_text(encoding="utf-8")
+    assert "--limpar)" in texto
+    # Reiniciar antes de purgar: purgar primeiro deixaria o trabalhador
+    # devolver a tarefa que ele segura DEPOIS da purga.
+    pos_restart = texto.index("docker compose restart trabalhador")
+    pos_purga = texto.index("/contents")
+    assert pos_restart < pos_purga, "purgar antes de reiniciar deixa resto na fila"
 
 
 @pytest.mark.parametrize("script", sorted(LIB.glob("*.py")))

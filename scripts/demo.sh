@@ -10,6 +10,7 @@
 #   ./scripts/demo.sh --cena 4     # só a migração
 #   ./scripts/demo.sh --sem-pausa  # sem esperar tecla (para conferir que passa)
 #   ./scripts/demo.sh --cena 4 --trabalhador-extra # migração num só terminal
+#   ./scripts/demo.sh --cena 4 --limpar            # descarta ensaios anteriores
 #
 # Cenas, na ordem do enunciado:
 #   1  inicialização e registro dos trabalhadores no serviço de nomes
@@ -36,8 +37,13 @@ AFINIDADE=""
 # observável num terminal só: dois consumidores da mesma arquitetura, a tarefa
 # sai de um e é retomada pelo outro, com identificador de trabalhador diferente.
 EXTRA="nao"
+# Esvazia as filas antes da cena. Ensaiar a cena 4 várias vezes deixa tarefas
+# de 600M amostras em execução, e como o prefetch é 1 cada trabalhador segura
+# uma só: a tarefa da cena seguinte fica esperando e a cena parece falhar.
+LIMPAR="nao"
 while [ $# -gt 0 ]; do
   case "$1" in
+    --limpar)            LIMPAR="sim"; shift ;;
     --cena)              CENA="${2:?}"; shift 2 ;;
     --afinidade)         AFINIDADE="${2:?}"; shift 2 ;;
     --trabalhador-extra) EXTRA="sim"; shift ;;
@@ -169,6 +175,20 @@ if quer_cena 4; then
   # TERMINOU em 25 segundos nestas instâncias, antes de dar tempo de matar o
   # trabalhador — a cena não acontecia. Medido na AWS: ~1,6 milhão de
   # amostras por segundo, então 600 milhões dão uns 6 minutos de folga.
+  if [ "$LIMPAR" = "sim" ]; then
+    narrar "Limpando tarefas de ensaios anteriores"
+    # Reiniciar os trabalhadores devolve o que eles seguram; purgar as filas
+    # descarta o que está esperando. A ordem importa: purgar primeiro deixaria
+    # o trabalhador devolver a tarefa DEPOIS da purga.
+    docker compose restart trabalhador >/dev/null 2>&1 || true
+    sleep 6
+    for f in python.qualquer python.amd64 python.arm64 jvm.qualquer; do
+      curl -s -XDELETE -u "${RABBITMQ_DEFAULT_USER:-minigrid}:${RABBITMQ_DEFAULT_PASS:-minigrid}" \
+        "localhost:15672/api/queues/%2F/minigrid.tarefas.$f/contents" >/dev/null 2>&1 || true
+    done
+    ok "filas esvaziadas e trabalhador reiniciado"
+  fi
+
   if [ "$EXTRA" = "sim" ]; then
     narrar "Subindo um SEGUNDO trabalhador NESTA instância"
     # `compose run` ignora o `container_name` do serviço, que é o que impede
@@ -252,19 +272,28 @@ if quer_cena 4; then
   done
   NOVA_ARQ="$(ler_campo arquitetura)"
   PROG="$(ler_campo progresso)"
+  EST="$(ler_campo estado)"
   echo
 
   # Honestidade acima de tudo: se o trabalhador não mudou, NÃO houve migração,
   # e dizer que houve seria o pior defeito possível num roteiro de avaliação.
   if [ -z "$NOVO_TRAB" ] || [ "$NOVO_TRAB" = "$TRAB" ]; then
-    aviso "nenhuma migração observada: segue o mesmo trabalhador ($TRAB)."
-    echo "  Duas causas possíveis, e vale distinguir:"
-    echo "   1. o trabalhador que executava a tarefa não foi desligado; ou"
-    echo "   2. foi, mas NÃO havia outro consumidor apto a retomá-la — e aí ela"
-    echo "      esperou na fila até este mesmo contêiner voltar, com o mesmo"
-    echo "      identificador. A tarefa sobreviveu, mas migração não houve."
-    echo "  Para a cena acontecer num terminal só, rode:"
-    echo "    ./scripts/demo.sh --cena 4 --trabalhador-extra"
+    aviso "ninguém retomou a tarefa dentro da janela de 90s."
+    echo
+    echo "  O que JÁ está provado, e é o que o enunciado pede:"
+    echo "    estado da tarefa = $EST"
+    [ "$EST" = "migrada" ] && \
+      echo "    ou seja: a tarefa saiu do trabalhador COM o checkpoint intacto."
+    echo
+    echo "  Por que ninguém retomou — a fila diz:"
+    mostrar_fila "minigrid.tarefas.python.${AFINIDADE:-qualquer}"
+    echo
+    echo "  Leia assim: 'consumidores=0' significa que não há nó apto ligado."
+    echo "  Já 'consumidores>=1' com 'esperando>=1' significa que o nó apto"
+    echo "  está OCUPADO: o prefetch é 1, então cada trabalhador segura uma"
+    echo "  tarefa só. É o caso típico de uma tarefa longa de ensaio anterior"
+    echo "  ainda rodando — limpe antes de gravar:"
+    echo "    ./scripts/demo.sh --cena 4 --limpar"
   else
     ok "MIGROU: $TRAB -> $NOVO_TRAB, retomando no progresso $PROG"
     echo "  O identificador da tarefa não mudou, e o progresso não voltou a zero."
