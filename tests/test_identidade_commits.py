@@ -20,6 +20,7 @@ commitar carrega o `user.email` global da sua máquina. O teste falha antes.
 
 from __future__ import annotations
 
+import os
 import pathlib
 import re
 import subprocess
@@ -104,7 +105,16 @@ def _nao_permitidos(texto: str) -> list[str]:
 
 
 def test_email_configurado_e_o_do_autor() -> None:
-    """A config LOCAL tem de fixar o endereço, não herdar o global."""
+    """A config LOCAL tem de fixar o endereço, não herdar o global.
+
+    Pulado no CI, e não por conveniência: este guard protege QUEM VAI
+    COMMITAR, e o runner nunca commita. O `actions/checkout` não traz
+    `.git/config`, então exigir a config lá reprovaria todo push — foi o que
+    aconteceu na primeira versão, nas duas arquiteturas.
+    """
+    if os.environ.get("CI"):
+        pytest.skip("runner de CI não commita; o guard é para a máquina de quem desenvolve")
+
     local = subprocess.run(
         ["git", "config", "--local", "user.email"],
         cwd=RAIZ,

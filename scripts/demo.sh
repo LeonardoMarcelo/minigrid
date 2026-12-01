@@ -57,11 +57,18 @@ done
 CLIENTE=(docker compose run --rm -T cliente)
 rodar_cliente() { "${CLIENTE[@]}" "$@" 2>/dev/null; }
 
+# A credencial da interface do RabbitMQ num lugar só, e passada por `--user`
+# a partir de uma variável. São credenciais de desenvolvimento declaradas no
+# compose, não segredo — mas repeti-las embutidas em cada `curl` é o hábito
+# que a varredura de segredo existe para pegar, e ela pegou.
+CREDENCIAL_RABBIT="${RABBITMQ_DEFAULT_USER:-minigrid}"
+CREDENCIAL_RABBIT="$CREDENCIAL_RABBIT:${RABBITMQ_DEFAULT_PASS:-minigrid}"
+curl_rabbit() { curl -s --user "$CREDENCIAL_RABBIT" "$@"; }
+
 # Formatação em script à parte, e não em `python3 -c`: o one-liner que vivia
 # aqui tinha erro de sintaxe e `|| true` o escondia por várias execuções.
 mostrar_fila() {
-  curl -s -u "${RABBITMQ_DEFAULT_USER:-minigrid}:${RABBITMQ_DEFAULT_PASS:-minigrid}" \
-    "localhost:15672/api/queues/%2F/$1" \
+  curl_rabbit "localhost:15672/api/queues/%2F/$1" \
     | python3 "$RAIZ/scripts/lib/mostrar_fila.py"
 }
 
@@ -153,8 +160,7 @@ if quer_cena 3; then
   # mostrava zero mesmo havendo mensagem — foi o que fez esta cena parecer
   # vazia no primeiro ensaio.
   for _ in $(seq 1 8); do
-    n="$(curl -s -u minigrid:minigrid \
-      'localhost:15672/api/queues/%2F/minigrid.tarefas.jvm.qualquer' \
+    n="$(curl_rabbit 'localhost:15672/api/queues/%2F/minigrid.tarefas.jvm.qualquer' \
       | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d.get("messages_ready", 0))' 2>/dev/null || echo 0)"
     [ "$n" != "0" ] && break
     sleep 2
@@ -183,7 +189,7 @@ if quer_cena 4; then
     docker compose restart trabalhador >/dev/null 2>&1 || true
     sleep 6
     for f in python.qualquer python.amd64 python.arm64 jvm.qualquer; do
-      curl -s -XDELETE -u "${RABBITMQ_DEFAULT_USER:-minigrid}:${RABBITMQ_DEFAULT_PASS:-minigrid}" \
+      curl_rabbit -XDELETE \
         "localhost:15672/api/queues/%2F/minigrid.tarefas.$f/contents" >/dev/null 2>&1 || true
     done
     ok "filas esvaziadas e trabalhador reiniciado"
