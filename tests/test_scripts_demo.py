@@ -1,0 +1,208 @@
+"""Verifica os scripts que entram no vídeo da demonstração.
+
+Por que isto existe: a cena 2 do `demo.sh` tinha um `python3 -c` com aspas
+escapadas dentro de uma f-string, que é erro de sintaxe. O comando terminava
+em `|| true`, então o erro era engolido e a cena simplesmente não mostrava a
+prova que ela anuncia — a tarefa passando pela fila. Rodou várias vezes sem
+ninguém notar, e o docstring de `mostrar_coordenadores.py` já advertia contra
+exatamente esse erro.
+
+O teste central aqui é `test_trechos_python_embutidos_compilam`: ele extrai
+todo `python3 -c '...'` do `demo.sh` e compila. Qualquer one-liner novo que
+não seja sintaticamente válido falha na suíte, não na gravação.
+"""
+
+from __future__ import annotations
+
+import json
+import pathlib
+import re
+import subprocess
+import sys
+
+import pytest
+
+RAIZ = pathlib.Path(__file__).resolve().parent.parent
+DEMO = RAIZ / "scripts" / "demo.sh"
+LIB = RAIZ / "scripts" / "lib"
+
+
+def _rodar(script: pathlib.Path, entrada: str, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(script), *args],
+        input=entrada,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+# ---------------------------------------------------------------------------
+# O teste que pega a classe do defeito.
+
+
+def test_trechos_python_embutidos_compilam() -> None:
+    """Todo `python3 -c '...'` do demo.sh tem de ser Python válido.
+
+    Aspas escapadas dentro de f-string são o erro que motivou este teste, e
+    ele é invisível na leitura: o shell aceita, o Python recusa, e o `|| true`
+    esconde.
+    """
+    texto = DEMO.read_text(encoding="utf-8")
+    # Os trechos vivem entre `python3 -c '` e a próxima aspa simples, porque
+    # aspa simples não pode aparecer dentro de uma string shell delimitada por
+    # aspa simples — a delimitação é, por construção, inequívoca.
+    trechos = re.findall(r"python3 -c '([^']*)'", texto)
+    assert trechos, "nenhum trecho encontrado: o padrão de busca ficou defasado"
+
+    quebrados = []
+    for trecho in trechos:
+        try:
+            compile(trecho, "<demo.sh>", "exec")
+        except SyntaxError as erro:
+            quebrados.append(f"{trecho[:60]}... -> {erro.msg}")
+    assert not quebrados, "trechos inválidos em demo.sh:\n  " + "\n  ".join(quebrados)
+
+
+def test_nenhum_trecho_embutido_usa_aspas_escapadas() -> None:
+    """`\\"` dentro de `python3 -c '...'` não tem como estar certo.
+
+    A aspa simples já delimita o trecho, então aspa dupla dentro dele não
+    precisa de escape. Se há `\\"`, alguém copiou de um contexto com outra
+    delimitação — foi assim que o defeito nasceu.
+    """
+    trechos = re.findall(r"python3 -c '([^']*)'", DEMO.read_text(encoding="utf-8"))
+    com_escape = [t[:70] for t in trechos if '\\"' in t]
+    assert not com_escape, "aspas escapadas sem necessidade:\n  " + "\n  ".join(com_escape)
+
+
+# ---------------------------------------------------------------------------
+# Os formatadores à parte, que é onde a lógica deve morar.
+
+
+def test_mostrar_fila_relata_o_que_a_cena_precisa() -> None:
+    saida = _rodar(
+        LIB / "mostrar_fila.py",
+        json.dumps(
+            {
+                "name": "minigrid.tarefas.python.qualquer",
+                "durable": True,
+                "consumers": 2,
+                "messages_ready": 3,
+                "messages_unacknowledged": 1,
+                "message_stats": {"publish": 42, "deliver_get": 39},
+            }
+        ),
+    )
+    assert saida.returncode == 0, saida.stderr
+    texto = saida.stdout
+    assert "minigrid.tarefas.python.qualquer" in texto
+    assert "durável" in texto
+    assert "esperando=3" in texto
+    assert "em_voo=1" in texto
+    assert "consumidores=2" in texto
+    # O contador acumulado é o que não depende de corrida: ele só cresce.
+    assert "publicadas=42" in texto
+
+
+def test_mostrar_fila_avisa_quando_a_fila_nao_e_duravel() -> None:
+    """Fila não durável invalidaria a afirmação central do requisito C."""
+    saida = _rodar(
+        LIB / "mostrar_fila.py",
+        json.dumps({"name": "f", "durable": False, "consumers": 0}),
+    )
+    assert saida.returncode == 0, saida.stderr
+    assert "NÃO durável" in saida.stdout
+
+
+def test_mostrar_fila_sobrevive_a_fila_inexistente() -> None:
+    """A API devolve um objeto de erro quando a fila não existe.
+
+    Durante a gravação isso aparece como fila que ainda não foi declarada; o
+    script tem de dizer isso em vez de estourar um traceback na tela.
+    """
+    saida = _rodar(LIB / "mostrar_fila.py", json.dumps({"error": "Object Not Found"}))
+    assert saida.returncode != 0
+    assert "não encontrada" in saida.stdout
+
+
+def test_mostrar_fila_sobrevive_a_resposta_ilegivel() -> None:
+    saida = _rodar(LIB / "mostrar_fila.py", "<html>401 Unauthorized</html>")
+    assert saida.returncode != 0
+    assert "ilegível" in saida.stdout
+
+
+def test_mostrar_coordenadores_marca_apenas_um_lider() -> None:
+    """Duas réplicas, uma líder — a afirmação do requisito F."""
+    entrada = json.dumps(
+        [
+            {
+                "Service": {
+                    "ID": "coordenador-1",
+                    "Address": "coordenador-1",
+                    "Port": 50051,
+                    "Tags": [],
+                }
+            },
+            {
+                "Service": {
+                    "ID": "coordenador-2",
+                    "Address": "coordenador-2",
+                    "Port": 50051,
+                    "Tags": ["lider"],
+                }
+            },
+        ]
+    )
+    saida = _rodar(LIB / "mostrar_coordenadores.py", entrada)
+    assert saida.returncode == 0, saida.stderr
+    assert saida.stdout.count("LÍDER") == 1
+    assert "standby" in saida.stdout
+
+
+def test_mostrar_coordenadores_sobrevive_a_resposta_ilegivel() -> None:
+    saida = _rodar(LIB / "mostrar_coordenadores.py", "nao e json")
+    assert saida.returncode != 0
+    assert "ilegível" in saida.stdout
+
+
+# ---------------------------------------------------------------------------
+# Garantias sobre o roteiro em si.
+
+
+def test_demo_nao_depende_do_ambiente_virtual() -> None:
+    """Não há `.venv` nas instâncias EC2, que é onde o vídeo é gravado.
+
+    Olha código, não comentário: o comentário no script explica justamente
+    por que o venv não é usado, e vetá-lo apagaria a explicação.
+    """
+    codigo = [
+        linha
+        for linha in DEMO.read_text(encoding="utf-8").splitlines()
+        if not linha.lstrip().startswith("#")
+    ]
+    assert not [linha for linha in codigo if ".venv" in linha]
+
+
+def test_demo_cobre_as_cinco_cenas_exigidas() -> None:
+    texto = DEMO.read_text(encoding="utf-8")
+    for n in range(1, 6):
+        assert f"quer_cena {n}" in texto, f"cena {n} ausente do demo.sh"
+
+
+def test_demo_resolve_o_lider_em_vez_de_supor() -> None:
+    """Parar `coordenador-1` por suposição derrubava o standby metade das vezes."""
+    texto = DEMO.read_text(encoding="utf-8")
+    assert "minigrid-coordenador-1" not in texto
+    assert "ler_lider" in texto
+
+
+def test_demo_usa_sinal_abrupto_na_cena_da_eleicao() -> None:
+    """A narração fala de expiração de TTL, que só acontece com SIGKILL."""
+    texto = DEMO.read_text(encoding="utf-8")
+    assert "docker kill" in texto
+
+
+@pytest.mark.parametrize("script", sorted(LIB.glob("*.py")))
+def test_scripts_da_lib_sao_sintaticamente_validos(script: pathlib.Path) -> None:
+    compile(script.read_text(encoding="utf-8"), str(script), "exec")
