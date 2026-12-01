@@ -39,7 +39,7 @@ URL_RABBITMQ = os.environ.get("RABBITMQ_TESTE") or os.environ.get(
 ENDERECO_CONSUL = os.environ.get("CONSUL_TESTE") or "localhost:8500"
 ENDPOINT_S3 = os.environ.get("S3_ENDPOINT_TESTE") or "http://localhost:9000"
 CHAVE_S3 = os.environ.get("S3_ACCESS_KEY", "minigrid")
-SEGREDO_S3 = os.environ.get("S3_SECRET_KEY", "1f0c7a94e3b58d26c4a9f7e03b1d68ab")
+SEGREDO_S3 = os.environ.get("S3_SECRET_KEY", "chave-de-teste-isto-nao-e-segredo")
 BALDE_S3 = os.environ.get("S3_BALDE", "minigrid")
 
 

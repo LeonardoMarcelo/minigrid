@@ -4,8 +4,20 @@ variable "regiao" {
 }
 
 variable "ips_permitidos" {
-  description = "Um /32 por integrante do grupo. Descubra o seu com: curl -s ifconfig.me"
+  description = <<-FIM
+    IPs com acesso DIRETO às interfaces de inspeção. Deixe VAZIA.
+
+    O acesso ao painel, ao Consul e ao RabbitMQ é por túnel do SSM, que
+    autentica pelo IAM e não exige porta aberta. Ver `portas_inspecao` no
+    módulo de rede para o porquê — resumidamente, o Consul não tem
+    autenticação, e um IP na lista é tudo o que separa um estranho do estado
+    das tarefas.
+
+    Consequência boa: nenhum IP de casa precisa virar segredo do GitHub, e
+    nenhum aparece no plano que o CI comenta em pull request público.
+  FIM
   type        = list(string)
+  default     = []
 }
 
 variable "email_alerta" {

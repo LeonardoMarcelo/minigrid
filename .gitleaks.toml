@@ -1,0 +1,28 @@
+# Configuração do gitleaks para a varredura do CI.
+#
+# O job `segredos` do workflow Validar roda o gitleaks sobre os ARQUIVOS, não
+# sobre o histórico. A escolha é deliberada: o push protection do GitHub já
+# impede uma credencial de ENTRAR, e o histórico antigo deste repositório
+# contém valores de desenvolvimento que foram desde então trocados por strings
+# obviamente falsas. Varrer o histórico produziria achado permanente que
+# ninguém pode resolver sem reescrevê-lo.
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Credenciais de DESENVOLVIMENTO, que não dão acesso a nada"
+
+# O RabbitMQ local do docker compose sobe com minigrid/minigrid, e o script de
+# demonstração consulta a API dele. É credencial de um contêiner que vive
+# enquanto o compose roda, numa porta que o security group não abre.
+#
+# Na AWS o usuário e a senha vêm do .env que o user-data escreve, nunca daqui.
+regexes = [
+  '''minigrid:minigrid''',
+  '''chave-de-teste-isto-nao-e-segredo''',
+]
+
+paths = [
+  '''\.env\.exemplo$''',
+]

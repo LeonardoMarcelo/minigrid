@@ -48,14 +48,14 @@ jobs:
         working-directory: terraform/environments/demo
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: aws-actions/configure-aws-credentials@v4
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
         with:
           terraform_version: ${{ env.TF_VERSION }}
 
@@ -78,16 +78,14 @@ jobs:
           # e um check verde, com o `Apply` quebrando depois, longe da causa.
           set -o pipefail
 
-          # A lista de IPs tem de ter ao menos um elemento: há validação no
-          # módulo de rede que recusa lista vazia, e `terraform validate` não a
-          # avalia (validate não resolve valores). Sem o segredo, o plan
-          # PARAVA — não "rodava sem regra de inspeção", como esta mensagem
-          # dizia antes.
+          # `IPS_PERMITIDOS` é OPCIONAL agora, e o normal é não existir: o
+          # acesso às interfaces de inspeção passou a ser por túnel do SSM, que
+          # autentica pelo IAM e não precisa de porta aberta. Sem o segredo, o
+          # security group não libera nada para a internet — que é o estado
+          # desejado. Ver `portas_inspecao` no módulo de rede.
           if [ -n "$IPS" ]; then
+            echo "::warning title=IPS_PERMITIDOS definido::Abrindo portas de inspeção para a internet. O Consul não tem autenticação; prefira o túnel SSM e deixe este segredo sem valor."
             export TF_VAR_ips_permitidos="$IPS"
-          else
-            echo "::warning title=Sem IPS_PERMITIDOS::Usando um /32 de documentação para o plano poder rodar. Nenhum IP real liberado: se este apply criar as instâncias, Consul, RabbitMQ e painel ficarão inalcançáveis. Registre o segredo IPS_PERMITIDOS no formato [\"1.2.3.4/32\"], ou rode o terraform da sua máquina, onde local.auto.tfvars vale."
-            export TF_VAR_ips_permitidos='["192.0.2.1/32"]'
           fi
           terraform plan -no-color -out=plano.tfplan \
             -var="criar_instancias=$CRIAR" \
@@ -136,7 +134,7 @@ jobs:
 
       - name: Comentar o plano no PR
         if: github.event_name == 'pull_request'
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         with:
           script: |
             const fs = require('fs');
