@@ -7,16 +7,19 @@
 
 regiao = "us-east-1"
 
-# Fica VAZIA aqui, e é de propósito: esta lista é o que o security group
-# libera, e cada entrada é o IP de casa de alguém — dado pessoal, em um
-# repositório público, apontando para um Consul e um RabbitMQ sem senha.
+# Fica VAZIA, e agora isso é o padrão RECOMENDADO, não um placeholder.
 #
-# O seu IP vai em `local.auto.tfvars`, que o .gitignore cobre e o Terraform
-# carrega sozinho (qualquer `*.auto.tfvars` sobrepõe o que está aqui):
+# O acesso ao painel, ao Consul e ao RabbitMQ é por túnel do SSM:
 #
-#   echo "ips_permitidos = [\"$(curl -s ifconfig.me)/32\"]" > local.auto.tfvars
+#   aws ssm start-session --target <id-da-instancia> \
+#     --document-name AWS-StartPortForwardingSession \
+#     --parameters '{"portNumber":["8080"],"localPortNumber":["8080"]}'
 #
-# NÃO use 0.0.0.0/0: há validação no módulo que recusa.
+# E então http://localhost:8080 no navegador.
+#
+# O túnel autentica pelo IAM e não precisa de porta aberta. Com a lista vazia,
+# o security group não libera NADA para a internet — e o Consul, que não tem
+# autenticação neste projeto, deixa de ser alcançável de fora da VPC.
 ips_permitidos = []
 
 # Para onde os alertas de orçamento vão. Sem valor aqui pelo mesmo motivo:

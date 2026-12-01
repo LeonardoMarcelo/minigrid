@@ -1,9 +1,33 @@
-output "urls_de_inspecao" {
-  description = "As três interfaces que aparecem no vídeo"
+output "como_inspecionar" {
+  description = <<-FIM
+    Como alcançar as três interfaces. Por TÚNEL, não por URL pública.
+
+    O security group não abre porta nenhuma para a internet: o Consul não tem
+    autenticação e a interface do RabbitMQ usa credencial de desenvolvimento,
+    então deixá-los alcançáveis — mesmo restritos a uma lista de IPs — daria a
+    um endereço comprometido leitura e escrita no estado das tarefas.
+
+    O túnel do SSM autentica pelo IAM e trafega cifrado.
+  FIM
   value = var.criar_instancias ? {
-    consul   = "http://${module.computacao.ip_publico_nucleo}:8500"
-    rabbitmq = "http://${module.computacao.ip_publico_nucleo}:15672"
-    painel   = "http://${module.computacao.ip_publico_nucleo}:8080"
+    painel = join(" ", [
+      "aws ssm start-session --target ${module.computacao.id_instancia_nucleo}",
+      "--document-name AWS-StartPortForwardingSession",
+      "--parameters '{\"portNumber\":[\"8080\"],\"localPortNumber\":[\"8080\"]}'",
+      "&& abra http://localhost:8080",
+    ])
+    consul = join(" ", [
+      "aws ssm start-session --target ${module.computacao.id_instancia_nucleo}",
+      "--document-name AWS-StartPortForwardingSession",
+      "--parameters '{\"portNumber\":[\"8500\"],\"localPortNumber\":[\"8500\"]}'",
+      "&& abra http://localhost:8500",
+    ])
+    rabbitmq = join(" ", [
+      "aws ssm start-session --target ${module.computacao.id_instancia_nucleo}",
+      "--document-name AWS-StartPortForwardingSession",
+      "--parameters '{\"portNumber\":[\"15672\"],\"localPortNumber\":[\"15672\"]}'",
+      "&& abra http://localhost:15672",
+    ])
   } : null
 }
 

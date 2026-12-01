@@ -17,8 +17,8 @@ jobs:
     name: Lint e formatação
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
       - run: uv venv --python 3.12
       - run: uv pip install ruff
       - run: .venv/bin/ruff check .
@@ -59,22 +59,22 @@ jobs:
           --health-interval 10s --health-timeout 10s --health-retries 10
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       # binfmt para o Docker poder rodar contêineres da outra arquitetura: é
       # disto que o teste de checkpoint cruzado depende.
-      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
 
       - name: Subir o armazém de blobs
         run: |
           docker run -d --name armazem -p 9000:9000 rclone/rclone:latest \
             serve s3 /dados --addr :9000 \
-            --auth-key minigrid,1f0c7a94e3b58d26c4a9f7e03b1d68ab --force-path-style
+            --auth-key minigrid,chave-de-teste-isto-nao-e-segredo --force-path-style
           for i in $(seq 1 30); do
             curl -s -o /dev/null http://localhost:9000/ && break || sleep 2
           done
 
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
       - run: uv venv --python 3.12
       - run: uv pip install -e ".[dev]"
       - run: ./scripts/gerar-stubs.sh
@@ -88,7 +88,7 @@ jobs:
       # Efeito colateral bem-vindo: como este job roda nas duas arquiteturas, a
       # suíte Java passa a ser verificada em aarch64 também — e a JVM como
       # máquina virtual de processo é justamente o requisito G.
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: "21"
@@ -114,7 +114,7 @@ jobs:
           RABBITMQ_TESTE: amqp://minigrid:minigrid@localhost:5672/
           S3_ENDPOINT_TESTE: http://localhost:9000
           S3_ACCESS_KEY: minigrid
-          S3_SECRET_KEY: 1f0c7a94e3b58d26c4a9f7e03b1d68ab
+          S3_SECRET_KEY: chave-de-teste-isto-nao-e-segredo
         # UMA execução por job. Os testes de integração compartilham o mesmo
         # Consul e RabbitMQ, e a limpeza que um faz entre testes destrói as
         # sessões de outro rodando em paralelo. `pytest -n` quebraria aqui.
@@ -160,8 +160,8 @@ jobs:
     name: Testes do trabalhador JVM
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: "21"
@@ -173,8 +173,8 @@ jobs:
     name: Terraform fmt e validate
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: hashicorp/setup-terraform@v3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
         with:
           terraform_version: 1.17.2
       - run: terraform fmt -check -recursive
@@ -189,14 +189,14 @@ jobs:
     name: Construir imagens sem publicar
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       # Constrói para as DUAS arquiteturas sem `--push`: prova que a imagem
       # compila em arm64 antes de o apply na AWS depender disso.
       - name: Base (amd64 e arm64)
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           file: docker/Dockerfile.base
@@ -209,7 +209,7 @@ jobs:
     name: docker-compose.yml válido e único
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Um único arquivo de compose (requisito G)
         run: |
           quantos=$(ls docker-compose*.y*ml 2>/dev/null | wc -l)
@@ -219,3 +219,35 @@ jobs:
           cp .env.exemplo .env
           docker compose config --quiet
           docker compose config --profiles | sort | tr '\n' ' '
+
+  segredos:
+    name: Varredura de segredo
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # Binário com versão fixa, em vez de action de terceiro: menos superfície
+      # de cadeia de suprimentos num job cujo propósito é justamente segurança.
+      - name: Instalar o gitleaks
+        env:
+          VERSAO: "8.21.2"
+        run: |
+          set -euo pipefail
+          curl -sSfL -o /tmp/gitleaks.tar.gz \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${VERSAO}/gitleaks_${VERSAO}_linux_x64.tar.gz"
+          tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
+          /tmp/gitleaks version
+
+      # Varre os ARQUIVOS (--no-git), não o histórico. Deliberado: o push
+      # protection do GitHub já impede credencial de ENTRAR, e o histórico
+      # antigo tem valores de desenvolvimento desde então trocados por strings
+      # obviamente falsas — varrê-lo daria achado permanente que ninguém pode
+      # resolver sem reescrever o histórico.
+      #
+      # `--redact` é obrigatório aqui: sem ele, um achado real imprimiria o
+      # segredo no log de um repositório PÚBLICO, transformando a ferramenta de
+      # detecção em ferramenta de divulgação.
+      - name: Varrer
+        run: |
+          /tmp/gitleaks detect --no-git --source . \
+            --config .gitleaks.toml --redact --no-banner --exit-code 1

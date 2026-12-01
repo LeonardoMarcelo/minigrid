@@ -26,14 +26,14 @@ jobs:
           test "$CONFIRMACAO" = "destruir" \
             || { echo "::error::confirmação ausente ou incorreta"; exit 1; }
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: aws-actions/configure-aws-credentials@v4
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: us-east-1
 
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
         with:
           terraform_version: 1.17.2
 
@@ -58,13 +58,9 @@ jobs:
             -backend-config="bucket=$BUCKET" \
             -backend-config="key=$CHAVE" \
             -backend-config="region=us-east-1"
-          # A validação de `ips_permitidos` exige lista não vazia; o valor não
-          # muda nada num destroy.
-          if [ -n "$IPS" ]; then
-            export TF_VAR_ips_permitidos="$IPS"
-          else
-            export TF_VAR_ips_permitidos='["192.0.2.1/32"]'
-          fi
+          # `ips_permitidos` tem default vazio desde que o acesso passou a ser
+          # por túnel SSM, então não há mais nada a injetar aqui.
+          [ -n "$IPS" ] && export TF_VAR_ips_permitidos="$IPS"
           terraform destroy -auto-approve -no-color
 
       - name: Conferir que nada sobrou cobrando

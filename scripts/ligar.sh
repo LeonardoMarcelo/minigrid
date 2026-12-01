@@ -33,15 +33,40 @@ aws ec2 describe-instances --region "$REGIAO" \
   --query 'Reservations[].Instances[].{Papel:Tags[?Key==`Papel`]|[0].Value,Arq:Architecture,IP:PublicIpAddress}' \
   --output table
 
-IP=$(aws ec2 describe-instances --region "$REGIAO" \
+ID_NUCLEO=$(aws ec2 describe-instances --region "$REGIAO" \
   --filters "Name=tag:Papel,Values=nucleo" "Name=instance-state-name,Values=running" \
-  --query 'Reservations[0].Instances[0].PublicIpAddress' --output text)
+  --query 'Reservations[0].Instances[0].InstanceId' --output text)
 
 cat <<FIM
 
-  Painel     http://${IP}:8080
-  Consul     http://${IP}:8500
-  RabbitMQ   http://${IP}:15672   (minigrid / minigrid)
+As interfaces NÃO têm URL pública, de propósito: o security group não abre
+porta nenhuma para a internet. O Consul não tem autenticação e a interface do
+RabbitMQ usa credencial de desenvolvimento — deixá-los alcançáveis daria, a um
+IP comprometido, leitura e escrita no estado das tarefas.
+
+O acesso é por túnel do SSM, que autentica pelo IAM e trafega cifrado. Abra um
+terminal por interface que quiser ver, e deixe rodando:
+
+  # Painel
+  aws ssm start-session --target ${ID_NUCLEO} \\
+    --document-name AWS-StartPortForwardingSession \\
+    --parameters '{"portNumber":["8080"],"localPortNumber":["8080"]}'
+
+  # Consul
+  aws ssm start-session --target ${ID_NUCLEO} \\
+    --document-name AWS-StartPortForwardingSession \\
+    --parameters '{"portNumber":["8500"],"localPortNumber":["8500"]}'
+
+  # RabbitMQ   (usuário minigrid, senha no .env da instância)
+  aws ssm start-session --target ${ID_NUCLEO} \\
+    --document-name AWS-StartPortForwardingSession \\
+    --parameters '{"portNumber":["15672"],"localPortNumber":["15672"]}'
+
+Com o túnel aberto, no navegador: http://localhost:8080 (e 8500, e 15672).
+
+Para entrar na instância:
+  aws ssm start-session --target ${ID_NUCLEO}
+  sudo -i && cd /opt/minigrid
 
 O relógio começou: ~US\$ 0,068/h com as duas ligadas.
 Ao terminar:  ./scripts/desligar.sh
