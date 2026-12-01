@@ -132,7 +132,7 @@ CENAS: list[tuple[int, str, int, list[str]]] = [
             "cancelou o consumo, publicou migrada e devolveu a tarefa à fila.",
             "A ordem importa: cancelar o consumo primeiro é o que impede "
             "o broker de devolver a tarefa ao nó que está morrendo.",
-            "Outro nó pegou a tarefa e retomou de trinta por cento. O identificador não mudou.",
+            "Outro nó pegou a tarefa e retomou do progresso que está na tela, não de zero. O identificador não mudou.",
             "Para o cliente é a mesma tarefa: ele viu um evento migrada e o progresso continuar.",
             "E o resultado é idêntico ao de uma execução sem interrupção. "
             "Migrar não trocou correção por disponibilidade.",
@@ -159,14 +159,12 @@ CENAS: list[tuple[int, str, int, list[str]]] = [
             "A sessão dele no Consul deixa de ser renovada, expira, e o Consul libera o lock.",
             "O standby, que estava parado numa consulta bloqueante, acorda e assume.",
             "Medido nestas instâncias: vinte segundos para a morte abrupta.",
-            "E o número tem história: o documento de design prometia dez, "
-            "o TTL da sessão,",
+            "E o número tem história: o documento de design prometia dez, o TTL da sessão,",
             "até descobrirmos que o Consul aplica até o dobro do TTL "
             "como margem antes de invalidar a sessão.",
             "Se a réplica sai de forma ordenada, ela própria libera o lock, "
             "e a troca leva dois segundos.",
-            "O sistema não tem como distinguir um processo morto "
-            "de um processo lento.",
+            "O sistema não tem como distinguir um processo morto de um processo lento.",
             "O TTL é exatamente essa aposta: vinte segundos sem aceitar "
             "submissões, em troca de nunca ter dois líderes.",
             "E o cliente continua submetendo, sem reconfigurar nada. "
